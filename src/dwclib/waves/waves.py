@@ -1,15 +1,14 @@
-from collections import defaultdict
 from datetime import datetime
-from multiprocessing.pool import ThreadPool
-from typing import Callable, List, Optional
+from typing import List, Optional
 
+import numpy as np
 import pandas as pd
 from sqlalchemy.engine import URL
 
 from dwclib.common import db
 from dwclib.common.meta import waves_meta
 from dwclib.common.timing import phase
-from dwclib.common.wave_unfold import unfold_row
+from dwclib.common.wave_unfold import to_utc_index, unfold_chunks
 from dwclib.common.waves import run_waves_query
 
 
@@ -112,27 +111,67 @@ def read_wave_chunks(
     return run_waves_query(uri, dtbegin, dtend, patientid, labels)
 
 
+def unfold_wave_chunks(chunks: pd.DataFrame) -> pd.DataFrame:
+    """Decodes raw waveform chunks into one row per sample.
+
+    Turns the output of :func:`read_wave_chunks` (possibly saved to parquet and
+    read back, possibly holding several patients) into a long frame, with the
+    same decoding as :func:`read_waves` but without aligning the labels on a
+    shared index: each signal keeps its own sample times.
+
+    Args:
+        chunks: Raw chunks with columns ``PatientId``, ``Label``, ``WaveSamples``,
+            ``SamplePeriod``, ``CAU``, ``CAL``, ``CSU``, ``CSL`` and the chunk start
+            time as a ``TimeStamp`` column or as the index.
+
+    Returns:
+        A pandas dataframe indexed by UTC sample timestamp, with categorical
+        ``PatientId`` and ``Label`` columns and a float32 ``Value`` column, sorted by
+        patient, label and time. Duplicated sample times within a signal keep
+        their maximum value.
+
+    Examples:
+        Decode chunks exported to parquet::
+
+            import pandas as pd
+            from dwclib import unfold_wave_chunks
+
+            samples = unfold_wave_chunks(pd.read_parquet("chunks.parquet"))
+    """
+    with phase("waves.unfold") as info:
+        parts = list(unfold_chunks(chunks, by=["PatientId", "Label"]))
+        info["chunks"] = len(chunks)
+    parts.sort(key=lambda part: tuple(map(str, part[0])))
+    lengths = [len(t) for _, t, _ in parts]
+
+    def repeated(level: int) -> pd.Categorical:
+        cat = pd.Categorical([key[level] for key, _, _ in parts])
+        codes = np.repeat(cat.codes, lengths)
+        return pd.Categorical.from_codes(codes, categories=cat.categories)
+
+    def concat(arrays: list[np.ndarray], dtype) -> np.ndarray:
+        return np.concatenate(arrays) if arrays else np.array([], dtype)
+
+    index = to_utc_index(concat([t for _, t, _ in parts], np.int64))
+    return pd.DataFrame(
+        {
+            "PatientId": repeated(0),
+            "Label": repeated(1),
+            "Value": concat([v for _, _, v in parts], np.float32),
+        },
+        index=index.rename("TimeStamp"),
+    )
+
+
 def unfold_pandas_dataframe(df: pd.DataFrame) -> pd.DataFrame:
-    # TODO: see if we can efficiently pre-allocate buffer
-    databuffer = defaultdict(list)
-    with phase("waves.unfold.rows") as info:
-        for _, row in df.iterrows():
-            srow = unfold_row(row)
-            databuffer[row["Label"]].append(srow)
+    """Decode a single patient's chunks into one column per label (read_waves)."""
+    if df.empty:
+        return waves_meta.copy()
+    with phase("waves.unfold") as info:
+        columns = {
+            key[0]: pd.Series(v, index=to_utc_index(t), copy=False)
+            for key, t, v in unfold_chunks(df, by=["Label"])
+        }
         info["chunks"] = len(df)
-    if not databuffer:
-        return waves_meta
-    with phase("waves.unfold.concat") as info:
-        concatter = dictconcatter(databuffer)
-        with ThreadPool() as pool:
-            pool.map(concatter, databuffer.keys())
-        info["labels"] = len(databuffer)
     with phase("waves.unfold.assemble"):
-        return pd.DataFrame(databuffer)
-
-
-def dictconcatter(d) -> Callable[[str], None]:
-    def dictconcat_runner(k):
-        d[k] = pd.concat(d[k], axis=0).groupby(level=0).max()
-
-    return dictconcat_runner
+        return pd.DataFrame(columns)
