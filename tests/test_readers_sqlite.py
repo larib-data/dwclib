@@ -284,6 +284,7 @@ def test_wave_chunks_for_several_patients(dwc):
 def test_read_waves_refuses_several_patients(dwc):
     window = (T0, T0 + timedelta(seconds=1))
     with pytest.raises(ValueError, match="single patient"):
-        read_waves([PID, OTHER], *window, uri=dwc)
+        read_waves([PID, OTHER], *window, uri=dwc)  # ty: ignore[invalid-argument-type]
     # A one-element list is one patient.
-    assert list(read_waves([PID], *window, uri=dwc).columns) == ["II"]
+    one = read_waves([PID], *window, uri=dwc)  # ty: ignore[invalid-argument-type]
+    assert list(one.columns) == ["II"]
