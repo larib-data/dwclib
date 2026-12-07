@@ -318,11 +318,21 @@ def main() -> None:
     ap.add_argument("--bulk-minutes", type=float, default=0)
     args = ap.parse_args()
 
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    report = Report()
+    try:
+        profile(args, report)
+    except BaseException as e:
+        report.data["fatal"] = f"{type(e).__name__}: {e}"[:500]
+        raise
+    finally:
+        write_report(report, args.out_dir)
+
+
+def profile(args, report: Report) -> None:
     begin = pd.Timestamp(args.begin).to_pydatetime()
     end = pd.Timestamp(args.end).to_pydatetime()
     uri = args.uri or db.get_dwcuri()
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    report = Report()
     report.data.update(
         window_minutes=round((end - begin).total_seconds() / 60, 1),
         labels_requested=args.labels,
@@ -365,6 +375,10 @@ def main() -> None:
         rows = result.fetchall()
         blob_bytes = sum(len(r[3]) for r in rows if r[3] is not None)
         info.update(rows=len(rows), blob_mib=mib(blob_bytes))
+    fetch_s = report.phases[-1]["seconds"]
+    report.data["transfer_mib_per_s"] = (
+        round(mib(blob_bytes) / fetch_s, 1) if fetch_s else None
+    )
     columns = list(result.keys())
     if args.labels:
         report.data["join_completeness"] = "skipped: --labels filters on Wave_"
@@ -377,13 +391,8 @@ def main() -> None:
             info["lost"] = jc["chunks_lost_by_dwclib_query"]
             info["wave_rows_before_window"] = jc["wave_rows_before_window"]
     conn.close()
-    fetch_s = report.phases[-1]["seconds"]
-    report.data["transfer_mib_per_s"] = (
-        round(mib(blob_bytes) / fetch_s, 1) if fetch_s else None
-    )
     if not rows:
         print("no rows: nothing more to profile")
-        write_report(report, args.out_dir)
         return
     ts0 = rows[0][0]
     report.data["timestamp_python_type"] = (
@@ -399,6 +408,7 @@ def main() -> None:
         df = cast_like_dwclib(df, report)
     with report.timed("py.chunk_stats"):
         report.data["chunks"] = chunk_stats(df)
+    legacy = wide = long = None
     with report.timed("py.unfold_legacy (per chunk)") as info:
         legacy = unfold_legacy(df)
         info.update(shape=list(legacy.shape))
@@ -408,21 +418,21 @@ def main() -> None:
     with report.timed("py.unfold_wave_chunks (long)") as info:
         long = unfold_wave_chunks(df)
         info["samples"] = len(long)
-    report.data["vectorised_vs_legacy"] = compare(legacy, wide)
-    del legacy
+    if legacy is not None and wide is not None:
+        report.data["vectorised_vs_legacy"] = compare(legacy, wide)
+    legacy = None
     with report.timed("py.parquet_raw_chunks (in memory)") as info:
         buf = io.BytesIO()
         pq.write_table(pa.Table.from_pandas(df), buf, compression="zstd")
         info["mib"] = mib(buf.tell())
-    with report.timed("py.parquet_long_decoded (in memory)") as info:
-        buf = io.BytesIO()
-        long.to_parquet(buf, compression="zstd")
-        info["mib"] = mib(buf.tell())
-    with report.timed("py.parquet_wide_current (in memory)") as info:
-        buf = io.BytesIO()
-        wide.to_parquet(buf, compression="zstd")
-        info["mib"] = mib(buf.tell())
-    del wide, long, df
+    for name, frame in (("long_decoded", long), ("wide_read_waves", wide)):
+        if frame is None:
+            continue
+        with report.timed(f"py.parquet_{name} (in memory)") as info:
+            buf = io.BytesIO()
+            frame.to_parquet(buf, compression="zstd")
+            info["mib"] = mib(buf.tell())
+    wide = long = df = None
 
     if args.library:
         print("dwclib.read_waves (second read, warm server cache)")
@@ -464,10 +474,13 @@ def main() -> None:
                     blob_mib=mib(bb),
                     patients=len({r[1] for r in rows}),
                 )
-        del rows
+        bulk_s = report.phases[-1]["seconds"]
+        report.data["bulk_transfer_mib_per_s"] = (
+            round(mib(bb) / bulk_s, 1) if bulk_s else None
+        )
+        rows = None
 
     engine.dispose()
-    write_report(report, args.out_dir)
 
 
 def print_plan(plan) -> None:
