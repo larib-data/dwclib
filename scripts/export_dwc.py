@@ -172,13 +172,18 @@ def write_parquet(df: pd.DataFrame, path: Path, schema: pa.Schema) -> None:
     keys = [c for c in ("PatientId", "Label", "SubLabel", "TimeStamp") if c in table]
     table = table.sort_values(keys, kind="stable")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-    pq.write_table(
-        pa.Table.from_pandas(table, schema=schema, preserve_index=False),
-        tmp,
-        compression="zstd",
-    )
-    os.replace(tmp, path)
+    # Hidden name: parquet dataset readers skip files starting with "." so a
+    # leftover from an interrupted run never pollutes pd.read_parquet(dir).
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        pq.write_table(
+            pa.Table.from_pandas(table, schema=schema, preserve_index=False),
+            tmp,
+            compression="zstd",
+        )
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def run_task(task: Task, out: Path, uri, labels: list[str], retries: int) -> dict:
