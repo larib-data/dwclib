@@ -34,7 +34,8 @@ import logging
 import os
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -186,8 +187,7 @@ def write_parquet(df: pd.DataFrame, path: Path, schema: pa.Schema) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def run_task(task: Task, out: Path, uri, labels: list[str], retries: int) -> dict:
-    """Export one slice. Runs in a worker process: returns stats, never raises."""
+def task_stats(task: Task, **values) -> dict:
     stats = {
         "kind": task.kind,
         "patient": task.patient or "",
@@ -196,10 +196,17 @@ def run_task(task: Task, out: Path, uri, labels: list[str], retries: int) -> dic
         "mib": 0.0,
         "attempts": 0,
         "error": "",
+        "seconds": 0.0,
     }
+    return {**stats, **values}
+
+
+def run_task(task: Task, out: Path, uri, labels: list[str], retries: int) -> dict:
+    """Export one slice. Runs in a worker process: returns stats, never raises."""
+    stats = task_stats(task)
     path = task.path(out)
     if path.exists():
-        return {**stats, "status": "exists", "seconds": 0.0}
+        return {**stats, "status": "exists"}
     t0 = time.perf_counter()
     for attempt in range(1, retries + 2):
         stats["attempts"] = attempt
@@ -228,6 +235,47 @@ def init_worker(timings: bool) -> None:
         logging.getLogger("dwclib.timing").setLevel(logging.DEBUG)
 
 
+def run_all(todo: list[Task], args, uri, record) -> None:
+    """Run the tasks in worker processes, one in flight per worker.
+
+    A worker that dies (out of memory, a crash in the driver) breaks the pool:
+    the tasks in flight are logged as errors, a new pool is started and the
+    export goes on. Rerunning the command retries them.
+    """
+    pending = list(reversed(todo))
+    while pending:
+        with ProcessPoolExecutor(
+            args.workers, initializer=init_worker, initargs=(args.timings,)
+        ) as pool:
+            inflight: dict = {}
+            broken = False
+            try:
+                while pending or inflight:
+                    while pending and not broken and len(inflight) < args.workers:
+                        task = pending.pop()
+                        future = pool.submit(
+                            run_task, task, args.out, uri, args.labels, args.retries
+                        )
+                        inflight[future] = task
+                    done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        task = inflight.pop(future)
+                        try:
+                            record(future.result())
+                        except BrokenProcessPool:
+                            broken = True
+                            error = "worker process died (out of memory?)"
+                            record(task_stats(task, status="error", error=error))
+                        except Exception as e:  # noqa: BLE001
+                            error = f"{type(e).__name__}: {e}"[:500]
+                            record(task_stats(task, status="error", error=error))
+                    if broken and not inflight:
+                        break  # start a new pool for the remaining tasks
+            except KeyboardInterrupt:
+                pool.shutdown(cancel_futures=True)
+                raise
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -241,13 +289,15 @@ def main() -> None:
         "--kinds", nargs="+", choices=["waves", "numerics"], default=["waves"]
     )
     ap.add_argument("--labels", nargs="*", default=[], help="wave labels (default all)")
-    ap.add_argument("--slice-minutes", type=float, default=60)
+    ap.add_argument("--slice-minutes", type=int, default=60, help="whole minutes")
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--retries", type=int, default=2)
     ap.add_argument("--uri", help="SQLAlchemy URI (default: dwclib config.ini)")
     ap.add_argument("--timings", action="store_true", help="log dwclib phase timings")
     ap.add_argument("--dry-run", action="store_true", help="list the tasks and exit")
     args = ap.parse_args()
+    if args.slice_minutes < 1 or args.workers < 1:
+        ap.error("--slice-minutes and --workers must be at least 1")
 
     tasks = build_tasks(args)
     todo = [t for t in tasks if not t.path(args.out).exists()]
@@ -291,24 +341,7 @@ def main() -> None:
                 flush=True,
             )
 
-        if args.workers <= 1:
-            init_worker(args.timings)
-            for task in todo:
-                record(run_task(task, args.out, uri, args.labels, args.retries))
-        else:
-            with ProcessPoolExecutor(
-                args.workers, initializer=init_worker, initargs=(args.timings,)
-            ) as pool:
-                futures = [
-                    pool.submit(run_task, t, args.out, uri, args.labels, args.retries)
-                    for t in todo
-                ]
-                try:
-                    for future in as_completed(futures):
-                        record(future.result())
-                except KeyboardInterrupt:
-                    pool.shutdown(cancel_futures=True)
-                    raise
+        run_all(todo, args, uri, record)
     total = time.perf_counter() - started
     print(f"done: {done} tasks, {errors} errors, {mib:.0f} MiB in {total / 60:.1f} min")
     if errors:
