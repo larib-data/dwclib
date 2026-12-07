@@ -9,7 +9,10 @@ dwclib), on a patient/window that is known to be slow:
 It splits the time into: connection, table reflection, SQL execution, row
 transfer, DataFrame building, today's Python unfold, a vectorised unfold
 (checked against today's output), and parquet writing. It also records
-statistics on the wave chunks (sizes, sample periods, overlaps).
+statistics on the wave chunks (sizes, sample periods, overlaps), and checks
+that the query returns every chunk in the window: dwclib filters Wave_ by the
+same time window, which drops chunks if Wave_ rows are wave definitions dated
+before the window ("join_completeness" in the report).
 
 Options:
   --plan            also capture the SQL Server *actual* execution plan
@@ -139,6 +142,50 @@ def chunk_stats(df: pd.DataFrame) -> dict:
             "samples": int(nsamp.sum()),
         }
     return stats
+
+
+def join_completeness(conn, patientid, begin, end) -> dict:
+    """Does the Wave_ time filter drop chunks?
+
+    dwclib filters Wave_.TimeStamp to the same window as WaveSample_. If Wave_
+    holds one slowly-changing definition row per wave (as in older DWC schemas),
+    chunks whose Wave_ row predates the window are silently lost.
+    """
+    ws = sa.table(
+        "WaveSample_",
+        sa.column("TimeStamp"),
+        sa.column("WaveId"),
+        sa.column("PatientId"),
+        sa.column("WaveSamples"),
+        schema="_Export",
+    )
+    w = sa.table("Wave_", sa.column("Id"), sa.column("TimeStamp"), schema="_Export")
+    in_window = sa.and_(
+        ws.c.PatientId == patientid,
+        ws.c.TimeStamp >= begin,
+        ws.c.TimeStamp < end,
+        ws.c.WaveSamples.is_not(None),
+    )
+    q_chunks = sa.select(sa.func.count(), sa.func.count(sa.distinct(ws.c.WaveId)))
+    q_chunks = q_chunks.where(in_window).with_hint(ws, "WITH (NOLOCK)")
+    chunks, wave_ids = conn.execute(q_chunks).one()
+    ids = sa.select(ws.c.WaveId).where(in_window).with_hint(ws, "WITH (NOLOCK)")
+    q_waves = sa.select(
+        sa.func.count(),
+        sa.func.count(sa.distinct(w.c.Id)),
+        sa.func.sum(sa.case((w.c.TimeStamp < begin, 1), else_=0)),
+        sa.func.sum(sa.case((w.c.TimeStamp >= end, 1), else_=0)),
+    )
+    q_waves = q_waves.where(w.c.Id.in_(ids)).with_hint(w, "WITH (NOLOCK)")
+    wave_rows, wave_ids_found, before, after = conn.execute(q_waves).one()
+    return {
+        "chunks_in_window": int(chunks),
+        "distinct_wave_ids_in_window": int(wave_ids),
+        "wave_rows_for_those_ids": int(wave_rows),
+        "wave_ids_found": int(wave_ids_found),
+        "wave_rows_before_window": int(before or 0),
+        "wave_rows_after_window": int(after or 0),
+    }
 
 
 def unfold_vectorised(df: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray]]:
@@ -359,6 +406,16 @@ def main() -> None:
         blob_bytes = sum(len(r[3]) for r in rows if r[3] is not None)
         info.update(rows=len(rows), blob_mib=mib(blob_bytes))
     columns = list(result.keys())
+    if args.labels:
+        report.data["join_completeness"] = "skipped: --labels filters on Wave_"
+    else:
+        with report.timed("sql.join_completeness") as info:
+            jc = join_completeness(conn, args.patientid, begin, end)
+            jc["chunks_returned_by_dwclib_query"] = len(rows)
+            jc["chunks_lost_by_dwclib_query"] = jc["chunks_in_window"] - len(rows)
+            report.data["join_completeness"] = jc
+            info["lost"] = jc["chunks_lost_by_dwclib_query"]
+            info["wave_rows_before_window"] = jc["wave_rows_before_window"]
     conn.close()
     fetch_s = report.phases[-1]["seconds"]
     report.data["transfer_mib_per_s"] = (
