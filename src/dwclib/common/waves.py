@@ -1,4 +1,5 @@
 import pandas as pd
+from pandas.api.types import is_list_like
 from sqlalchemy import join, select
 
 from dwclib.common import db
@@ -17,7 +18,7 @@ def run_waves_query(uri, dtbegin, dtend, patientid, labels):
             df = pd.read_sql(q, conn, index_col="TimeStamp")
         info["rows"] = len(df)
     if len(df) == 0:
-        return waves_meta
+        return waves_meta.copy()
     with phase("waves.postprocess") as info:
         df.index = pd.to_datetime(df.index, utc=True)
         df = df.astype(waves_meta.dtypes.to_dict())
@@ -51,7 +52,9 @@ def build_waves_query(engine, dtbegin, dtend, patientid, labels):
     ws = ws.where(wst.c.TimeStamp >= dtbegin)
     ws = ws.where(wst.c.TimeStamp < dtend)
     ws = ws.where(wst.c.WaveSamples.is_not(None))
-    if patientid:
+    if patientid is not None and is_list_like(patientid):
+        ws = ws.where(wst.c.PatientId.in_(list(patientid)))
+    elif patientid:
         ws = ws.where(wst.c.PatientId == patientid)
     ws = ws.cte("WaveSample")
 

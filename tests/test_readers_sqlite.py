@@ -270,3 +270,12 @@ def test_read_waves_null_calibration_is_identity(dwc):
     df = read_waves(PID, T0, T0 + timedelta(minutes=1), uri=dwc)
     assert df["Pleth"].dropna().tolist() == [7.0, -3.0]
     np.testing.assert_allclose(df["II"].dropna().to_numpy(), [-1.0, 0.0, 1.0])
+
+
+def test_wave_chunks_for_several_patients(dwc):
+    from dwclib.common.waves import run_waves_query
+
+    window = (T0, T0 + timedelta(seconds=1))
+    assert len(run_waves_query(dwc, *window, [PID, OTHER], [])) == 1
+    assert run_waves_query(dwc, *window, [OTHER], []).empty
+    assert len(run_waves_query(dwc, *window, None, [])) == 1
