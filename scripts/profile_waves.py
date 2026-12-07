@@ -7,8 +7,8 @@ dwclib), on a patient/window that is known to be slow:
     uv run python scripts/profile_waves.py PATIENT_ID BEGIN END --plan --bulk-minutes 10
 
 It splits the time into: connection, table reflection, SQL execution, row
-transfer, DataFrame building, today's Python unfold, a vectorised unfold
-(checked against today's output), and parquet writing. It also records
+transfer, DataFrame building, the old per-chunk unfold vs dwclib's vectorised
+one (checked equal), and parquet writing. It also records
 statistics on the wave chunks (sizes, sample periods, overlaps), and checks
 that the query returns every chunk in the window: dwclib filters Wave_ by the
 same time window, which drops chunks if Wave_ rows are wave definitions dated
@@ -39,6 +39,7 @@ import platform
 import re
 import time
 import xml.etree.ElementTree as ET
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -51,8 +52,9 @@ import sqlalchemy as sa
 import dwclib
 from dwclib.common import db
 from dwclib.common.meta import waves_meta
+from dwclib.common.wave_unfold import unfold_row
 from dwclib.common.waves import build_waves_query
-from dwclib.waves.waves import unfold_pandas_dataframe
+from dwclib.waves.waves import unfold_pandas_dataframe, unfold_wave_chunks
 
 SHOWPLAN_NS = {"p": "http://schemas.microsoft.com/sqlserver/2004/07/showplan"}
 
@@ -188,76 +190,34 @@ def join_completeness(conn, patientid, begin, end) -> dict:
     }
 
 
-def unfold_vectorised(df: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Per label (timestamps ns, float32 values), same maths as wave_unfold."""
-    out = {}
-    ts = df.index.as_unit("ns").asi8
-    blobs_all = df["WaveSamples"].to_numpy()
-    period_all = df["SamplePeriod"].to_numpy(np.int64)
-    cau_all = df["CAU"].to_numpy(np.float64)
-    cal_all = df["CAL"].to_numpy(np.float64)
-    csu_all = df["CSU"].to_numpy(np.float64)
-    csl_all = df["CSL"].to_numpy(np.float64)
-    for label, idx in df.groupby("Label", sort=False).indices.items():
-        blobs = blobs_all[idx]
-        nbytes = np.fromiter(map(len, blobs), np.int64, len(blobs))
-        if (nbytes & 1).any():
-            blobs = [b[: len(b) & ~1] for b in blobs]
-            nbytes &= ~1
-        raw = np.frombuffer(b"".join(blobs), "<i2")
-        lens = nbytes // 2
-        first = np.cumsum(lens) - lens
-        pos = np.arange(raw.size) - np.repeat(first, lens)
-        t = np.repeat(ts[idx], lens) + pos * np.repeat(
-            period_all[idx] * 1_000_000, lens
-        )
-        cau, cal, csu, csl = cau_all[idx], cal_all[idx], csu_all[idx], csl_all[idx]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            m = (cau - cal) / (csu - csl)
-            b = cau - m * csu
-        identity = ~(np.isfinite(m) & np.isfinite(b))
-        m[identity], b[identity] = 1.0, 0.0
-        v = raw.astype(np.float32) * np.repeat(m.astype(np.float32), lens)
-        v += np.repeat(b.astype(np.float32), lens)
-        if not (np.diff(t) > 0).all():  # unsorted, overlapping or duplicate: keep max
-            order = np.lexsort((-v, t))
-            t, v = t[order], v[order]
-            keep = np.r_[True, np.diff(t) != 0]
-            t, v = t[keep], v[keep]
-        out[str(label)] = (t, v)
-    return out
+def unfold_legacy(df: pd.DataFrame) -> pd.DataFrame:
+    """read_waves' unfold before vectorisation (dwclib <= 2026.7.11)."""
+    buffer = defaultdict(list)
+    for _, row in df.iterrows():
+        buffer[row["Label"]].append(unfold_row(row))
+    for k in buffer:
+        buffer[k] = pd.concat(buffer[k], axis=0).groupby(level=0).max()
+    return pd.DataFrame(buffer)
 
 
-def compare(wide: pd.DataFrame, long: dict) -> dict:
+def compare(legacy: pd.DataFrame, new: pd.DataFrame) -> dict:
     res = {}
-    for label, (t, v) in long.items():
-        if label not in wide.columns:
-            res[label] = "missing in dwclib output"
+    for label in legacy.columns:
+        if label not in new.columns:
+            res[label] = "missing in the vectorised output"
             continue
-        s = wide[label].dropna()
+        s, t = legacy[label].dropna(), new[label].dropna()
         if len(s) != len(t):
-            res[label] = f"length differs: dwclib {len(s)} vs vectorised {len(t)}"
+            res[label] = f"length differs: legacy {len(s)} vs vectorised {len(t)}"
             continue
-        dt = np.abs(s.index.as_unit("ns").asi8 - t).max() if len(t) else 0
-        dv = float(np.abs(s.to_numpy(np.float64) - v).max()) if len(t) else 0.0
-        res[label] = {"max_abs_dt_ns": int(dt), "max_abs_dvalue": dv}
+        if not len(s):
+            res[label] = {"max_abs_dt_ns": 0, "max_abs_dvalue": 0.0}
+            continue
+        si, ti = pd.DatetimeIndex(s.index), pd.DatetimeIndex(t.index)
+        dt = np.abs(si.as_unit("ns").asi8 - ti.as_unit("ns").asi8).max()
+        dv = np.abs(s.to_numpy(np.float64) - t.to_numpy(np.float64)).max()
+        res[label] = {"max_abs_dt_ns": int(dt), "max_abs_dvalue": float(dv)}
     return res
-
-
-def long_to_parquet(long: dict) -> int:
-    tbl = pa.concat_tables(
-        pa.table(
-            {
-                "label": pa.array([k] * len(t)).dictionary_encode(),
-                "ts": pa.array(t.view("datetime64[ns]")),
-                "value": v,
-            }
-        )
-        for k, (t, v) in long.items()
-    )
-    buf = io.BytesIO()
-    pq.write_table(tbl, buf, compression="zstd")
-    return buf.tell()
 
 
 def capture_plan(engine, q, patientid: str, out_dir: Path, report: Report) -> None:
@@ -439,19 +399,25 @@ def main() -> None:
         df = cast_like_dwclib(df, report)
     with report.timed("py.chunk_stats"):
         report.data["chunks"] = chunk_stats(df)
-    with report.timed("py.unfold_current (dwclib)") as info:
+    with report.timed("py.unfold_legacy (per chunk)") as info:
+        legacy = unfold_legacy(df)
+        info.update(shape=list(legacy.shape))
+    with report.timed("py.unfold_dwclib (wide, read_waves)") as info:
         wide = unfold_pandas_dataframe(df)
         info.update(shape=list(wide.shape), ram_mib=mib(wide.memory_usage().sum()))
-    with report.timed("py.unfold_vectorised") as info:
-        long = unfold_vectorised(df)
-        info["samples"] = int(sum(len(t) for t, _ in long.values()))
-    report.data["vectorised_vs_dwclib"] = compare(wide, long)
+    with report.timed("py.unfold_wave_chunks (long)") as info:
+        long = unfold_wave_chunks(df)
+        info["samples"] = len(long)
+    report.data["vectorised_vs_legacy"] = compare(legacy, wide)
+    del legacy
     with report.timed("py.parquet_raw_chunks (in memory)") as info:
         buf = io.BytesIO()
         pq.write_table(pa.Table.from_pandas(df), buf, compression="zstd")
         info["mib"] = mib(buf.tell())
     with report.timed("py.parquet_long_decoded (in memory)") as info:
-        info["mib"] = mib(long_to_parquet(long))
+        buf = io.BytesIO()
+        long.to_parquet(buf, compression="zstd")
+        info["mib"] = mib(buf.tell())
     with report.timed("py.parquet_wide_current (in memory)") as info:
         buf = io.BytesIO()
         wide.to_parquet(buf, compression="zstd")
