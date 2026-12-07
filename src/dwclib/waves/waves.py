@@ -8,6 +8,7 @@ from sqlalchemy.engine import URL
 
 from dwclib.common import db
 from dwclib.common.meta import waves_meta
+from dwclib.common.timing import phase
 from dwclib.common.wave_unfold import unfold_row
 from dwclib.common.waves import run_waves_query
 
@@ -57,8 +58,11 @@ def read_waves(
         uri = db.get_dwcuri()
     if labels is None:
         labels = []
-    df = run_waves_query(uri, dtbegin, dtend, patientid, labels)
-    return unfold_pandas_dataframe(df)
+    with phase("waves.total") as info:
+        df = run_waves_query(uri, dtbegin, dtend, patientid, labels)
+        out = unfold_pandas_dataframe(df)
+        info["shape"] = out.shape
+    return out
 
 
 def read_wave_chunks(
@@ -111,15 +115,20 @@ def read_wave_chunks(
 def unfold_pandas_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     # TODO: see if we can efficiently pre-allocate buffer
     databuffer = defaultdict(list)
-    for _, row in df.iterrows():
-        srow = unfold_row(row)
-        databuffer[row["Label"]].append(srow)
+    with phase("waves.unfold.rows") as info:
+        for _, row in df.iterrows():
+            srow = unfold_row(row)
+            databuffer[row["Label"]].append(srow)
+        info["chunks"] = len(df)
     if not databuffer:
         return waves_meta
-    concatter = dictconcatter(databuffer)
-    with ThreadPool() as pool:
-        pool.map(concatter, databuffer.keys())
-    return pd.DataFrame(databuffer)
+    with phase("waves.unfold.concat") as info:
+        concatter = dictconcatter(databuffer)
+        with ThreadPool() as pool:
+            pool.map(concatter, databuffer.keys())
+        info["labels"] = len(databuffer)
+    with phase("waves.unfold.assemble"):
+        return pd.DataFrame(databuffer)
 
 
 def dictconcatter(d) -> Callable[[str], None]:

@@ -7,6 +7,7 @@ from sqlalchemy import MetaData, Table, create_engine, join, select
 from sqlalchemy.engine import URL
 
 from dwclib.common.meta import numerics_meta
+from dwclib.common.timing import phase
 
 
 def run_numerics_query(
@@ -17,15 +18,19 @@ def run_numerics_query(
     labels: List[str],
     sublabels: List[str],
 ) -> pd.DataFrame:
-    engine = create_engine(uri)
-    q = build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels)
+    with phase("numerics.engine"):
+        engine = create_engine(uri)
+    with phase("numerics.reflect"):
+        q = build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels)
 
-    with engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="TimeStamp")
+    with phase("numerics.read_sql") as info:
+        with engine.connect() as conn:
+            df = pd.read_sql(q, conn, index_col="TimeStamp")
+        info["rows"] = len(df)
     engine.dispose()
     if len(df) == 0:
         return numerics_meta
-    else:
+    with phase("numerics.postprocess"):
         df.index = pd.to_datetime(df.index, utc=True)
         return df.astype(numerics_meta.dtypes.to_dict())
 

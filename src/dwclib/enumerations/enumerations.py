@@ -9,6 +9,7 @@ from sqlalchemy.engine import URL
 from dwclib.common import db
 from dwclib.common.ids import squeeze_ids
 from dwclib.common.meta import enumerations_meta
+from dwclib.common.timing import phase
 
 
 def read_enumerations(
@@ -91,15 +92,19 @@ def run_enumerations_query(
     patientids: Union[None, str, List[str]],
     labels: List[str],
 ) -> pd.DataFrame:
-    engine = create_engine(uri)
-    q = build_enumerations_query(engine, dtbegin, dtend, patientids, labels)
+    with phase("enumerations.engine"):
+        engine = create_engine(uri)
+    with phase("enumerations.reflect"):
+        q = build_enumerations_query(engine, dtbegin, dtend, patientids, labels)
 
-    with engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="TimeStamp")
+    with phase("enumerations.read_sql") as info:
+        with engine.connect() as conn:
+            df = pd.read_sql(q, conn, index_col="TimeStamp")
+        info["rows"] = len(df)
     engine.dispose()
     if len(df) == 0:
         return enumerations_meta
-    else:
+    with phase("enumerations.postprocess"):
         df.index = pd.to_datetime(df.index, utc=True)
         return df.astype(enumerations_meta.dtypes.to_dict())
 

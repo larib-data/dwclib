@@ -2,20 +2,27 @@ import pandas as pd
 from sqlalchemy import MetaData, Table, create_engine, join, select
 
 from dwclib.common.meta import waves_meta
+from dwclib.common.timing import phase
 
 
 def run_waves_query(uri, dtbegin, dtend, patientid, labels):
-    engine = create_engine(uri)
-    q = build_waves_query(engine, dtbegin, dtend, patientid, labels)
+    with phase("waves.engine"):
+        engine = create_engine(uri)
+    with phase("waves.reflect"):
+        q = build_waves_query(engine, dtbegin, dtend, patientid, labels)
 
-    with engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="TimeStamp")
+    with phase("waves.read_sql") as info:
+        with engine.connect() as conn:
+            df = pd.read_sql(q, conn, index_col="TimeStamp")
+        info["rows"] = len(df)
     engine.dispose()
     if len(df) == 0:
         return waves_meta
-    else:
+    with phase("waves.postprocess") as info:
         df.index = pd.to_datetime(df.index, utc=True)
-        return df.astype(waves_meta.dtypes.to_dict())
+        df = df.astype(waves_meta.dtypes.to_dict())
+        info["blob_mib"] = round(df["WaveSamples"].map(len).sum() / 2**20, 1)
+    return df
 
 
 def build_waves_query(engine, dtbegin, dtend, patientid, labels):

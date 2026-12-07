@@ -69,3 +69,20 @@ def test_to_datetime():
     assert type(value) is datetime and value.tzinfo is not None
     with pytest.raises(ValueError):
         to_datetime("not a date")
+
+
+def test_timing_phase_logs_only_when_enabled(caplog):
+    import logging
+
+    from dwclib.common.timing import phase
+
+    with phase("quiet") as info:
+        info["rows"] = 1
+    assert not caplog.records
+
+    caplog.set_level(logging.DEBUG, logger="dwclib.timing")
+    with phase("loud") as info:
+        info["rows"] = 3
+    (record,) = caplog.records
+    assert record.name == "dwclib.timing"
+    assert "loud" in record.getMessage() and "rows=3" in record.getMessage()

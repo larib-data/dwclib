@@ -12,6 +12,7 @@ from sqlalchemy.engine import URL
 from dwclib import assets
 from dwclib.common import db
 from dwclib.common.ids import squeeze_ids
+from dwclib.common.timing import phase
 
 
 def read_alerts(
@@ -65,11 +66,15 @@ def run_alerts_query(
     dtend: datetime,
     patientids: Union[None, str, List[str]],
 ) -> pd.DataFrame:
-    engine = create_engine(uri)
-    q = build_alerts_query(engine, dtbegin, dtend, patientids)
+    with phase("alerts.engine"):
+        engine = create_engine(uri)
+    with phase("alerts.reflect"):
+        q = build_alerts_query(engine, dtbegin, dtend, patientids)
 
-    with engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="begin")
+    with phase("alerts.read_sql") as info:
+        with engine.connect() as conn:
+            df = pd.read_sql(q, conn, index_col="begin")
+        info["rows"] = len(df)
     engine.dispose()
 
     metadf = load_alerts_meta()

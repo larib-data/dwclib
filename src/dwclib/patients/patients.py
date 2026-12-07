@@ -7,6 +7,7 @@ from sqlalchemy import MetaData, Table, asc, create_engine, func, or_, select
 from sqlalchemy.engine import URL
 
 from dwclib.common import db
+from dwclib.common.timing import phase
 
 
 def read_patient(*args, **kwargs) -> Optional[pd.Series]:
@@ -86,29 +87,31 @@ def read_patients(
         numericlabels = []
     if numericsublabels is None:
         numericsublabels = []
-    q = build_query(
-        uri,
-        patientid,
-        name,
-        firstname,
-        ipp,
-        nda,
-        dtbegin,
-        dtend,
-        clinicalunit,
-        bedlabel,
-        wavelabels,
-        numericlabels,
-        numericsublabels,
-    )
+    with phase("patients.reflect"):
+        q = build_query(
+            uri,
+            patientid,
+            name,
+            firstname,
+            ipp,
+            nda,
+            dtbegin,
+            dtend,
+            clinicalunit,
+            bedlabel,
+            wavelabels,
+            numericlabels,
+            numericsublabels,
+        )
     if limit:
         q = q.limit(limit)
     engine = create_engine(uri)
-    with engine.connect() as conn:
+    with phase("patients.read_sql") as info, engine.connect() as conn:
         try:
             df = pd.read_sql(q, conn, index_col="patientid")
         except sqlalchemy.exc.DataError:
             df = pd.DataFrame([])
+        info["rows"] = len(df)
     return df
 
 
@@ -161,20 +164,22 @@ def read_patients_dwc_native(
     if not uri:
         uri = db.get_dwcuri()
 
-    q = build_query_dwc_native(
-        uri,
-        patientid,
-        dtbegin,
-        dtend,
-        clinicalunit,
-        bedlabel,
-    )
+    with phase("patients_native.reflect"):
+        q = build_query_dwc_native(
+            uri,
+            patientid,
+            dtbegin,
+            dtend,
+            clinicalunit,
+            bedlabel,
+        )
 
     if limit:
         q = q.limit(limit)
     engine = create_engine(uri)
-    with engine.connect() as conn:
+    with phase("patients_native.read_sql") as info, engine.connect() as conn:
         df = pd.read_sql(q, conn, index_col="patientid")
+        info["rows"] = len(df)
     return df
 
 
