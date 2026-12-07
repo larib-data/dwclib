@@ -3,9 +3,10 @@ from typing import List, Union
 
 import pandas as pd
 from pandas.api.types import is_list_like
-from sqlalchemy import MetaData, Table, create_engine, join, select
+from sqlalchemy import join, select
 from sqlalchemy.engine import URL
 
+from dwclib.common import db
 from dwclib.common.meta import numerics_meta
 from dwclib.common.timing import phase
 
@@ -19,7 +20,7 @@ def run_numerics_query(
     sublabels: List[str],
 ) -> pd.DataFrame:
     with phase("numerics.engine"):
-        engine = create_engine(uri)
+        engine = db.get_engine(uri)
     with phase("numerics.reflect"):
         q = build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels)
 
@@ -27,7 +28,6 @@ def run_numerics_query(
         with engine.connect() as conn:
             df = pd.read_sql(q, conn, index_col="TimeStamp")
         info["rows"] = len(df)
-    engine.dispose()
     if len(df) == 0:
         return numerics_meta
     with phase("numerics.postprocess"):
@@ -36,9 +36,8 @@ def run_numerics_query(
 
 
 def build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels):
-    dbmeta = MetaData(schema="_Export")
-    nnt = Table("Numeric_", dbmeta, autoload_with=engine)
-    nvt = Table("NumericValue_", dbmeta, autoload_with=engine)
+    nnt = db.reflect_table(engine, "Numeric_", "_Export")
+    nvt = db.reflect_table(engine, "NumericValue_", "_Export")
 
     nn = select(nnt.c.TimeStamp, nnt.c.Id, nnt.c.Label, nnt.c.SubLabel)
     nn = nn.with_hint(nnt, "WITH (NOLOCK)")

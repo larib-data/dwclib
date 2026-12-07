@@ -6,7 +6,7 @@ from typing import List, Union
 
 import pandas as pd
 from pandas.api.types import is_list_like
-from sqlalchemy import MetaData, Table, create_engine, func, select
+from sqlalchemy import func, select
 from sqlalchemy.engine import URL
 
 from dwclib import assets
@@ -67,7 +67,7 @@ def run_alerts_query(
     patientids: Union[None, str, List[str]],
 ) -> pd.DataFrame:
     with phase("alerts.engine"):
-        engine = create_engine(uri)
+        engine = db.get_engine(uri)
     with phase("alerts.reflect"):
         q = build_alerts_query(engine, dtbegin, dtend, patientids)
 
@@ -75,7 +75,6 @@ def run_alerts_query(
         with engine.connect() as conn:
             df = pd.read_sql(q, conn, index_col="begin")
         info["rows"] = len(df)
-    engine.dispose()
 
     metadf = load_alerts_meta()
     metadf = metadf[["source_label", "mdc_alert", "alert_kind", "severity"]]
@@ -84,8 +83,7 @@ def run_alerts_query(
 
 
 def build_alerts_query(engine, dtbegin, dtend, patientids):
-    dbmeta = MetaData(schema="_Export")
-    at = Table("Alert_", dbmeta, autoload_with=engine)
+    at = db.reflect_table(engine, "Alert_", "_Export")
 
     aq = select(
         func.min(at.c.TimeStamp).label("begin"),

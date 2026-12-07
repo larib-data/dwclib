@@ -3,7 +3,7 @@ from typing import List, Optional, Union
 
 import pandas as pd
 from pandas.api.types import is_list_like
-from sqlalchemy import MetaData, Table, create_engine, join, select
+from sqlalchemy import join, select
 from sqlalchemy.engine import URL
 
 from dwclib.common import db
@@ -93,7 +93,7 @@ def run_enumerations_query(
     labels: List[str],
 ) -> pd.DataFrame:
     with phase("enumerations.engine"):
-        engine = create_engine(uri)
+        engine = db.get_engine(uri)
     with phase("enumerations.reflect"):
         q = build_enumerations_query(engine, dtbegin, dtend, patientids, labels)
 
@@ -101,7 +101,6 @@ def run_enumerations_query(
         with engine.connect() as conn:
             df = pd.read_sql(q, conn, index_col="TimeStamp")
         info["rows"] = len(df)
-    engine.dispose()
     if len(df) == 0:
         return enumerations_meta
     with phase("enumerations.postprocess"):
@@ -110,9 +109,8 @@ def run_enumerations_query(
 
 
 def build_enumerations_query(engine, dtbegin, dtend, patientids, labels):
-    dbmeta = MetaData(schema="_Export")
-    eet = Table("Enumeration_", dbmeta, autoload_with=engine)
-    evt = Table("EnumerationValue_", dbmeta, autoload_with=engine)
+    eet = db.reflect_table(engine, "Enumeration_", "_Export")
+    evt = db.reflect_table(engine, "EnumerationValue_", "_Export")
 
     ee = select(eet.c.TimeStamp, eet.c.Id, eet.c.Label)
     ee = ee.with_hint(eet, "WITH (NOLOCK)")

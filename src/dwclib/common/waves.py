@@ -1,13 +1,14 @@
 import pandas as pd
-from sqlalchemy import MetaData, Table, create_engine, join, select
+from sqlalchemy import join, select
 
+from dwclib.common import db
 from dwclib.common.meta import waves_meta
 from dwclib.common.timing import phase
 
 
 def run_waves_query(uri, dtbegin, dtend, patientid, labels):
     with phase("waves.engine"):
-        engine = create_engine(uri)
+        engine = db.get_engine(uri)
     with phase("waves.reflect"):
         q = build_waves_query(engine, dtbegin, dtend, patientid, labels)
 
@@ -15,7 +16,6 @@ def run_waves_query(uri, dtbegin, dtend, patientid, labels):
         with engine.connect() as conn:
             df = pd.read_sql(q, conn, index_col="TimeStamp")
         info["rows"] = len(df)
-    engine.dispose()
     if len(df) == 0:
         return waves_meta
     with phase("waves.postprocess") as info:
@@ -26,9 +26,8 @@ def run_waves_query(uri, dtbegin, dtend, patientid, labels):
 
 
 def build_waves_query(engine, dtbegin, dtend, patientid, labels):
-    dbmeta = MetaData(schema="_Export")
-    wwt = Table("Wave_", dbmeta, autoload_with=engine)
-    wst = Table("WaveSample_", dbmeta, autoload_with=engine)
+    wwt = db.reflect_table(engine, "Wave_", "_Export")
+    wst = db.reflect_table(engine, "WaveSample_", "_Export")
 
     ww = select(
         wwt.c.TimeStamp,

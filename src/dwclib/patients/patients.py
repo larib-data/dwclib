@@ -3,7 +3,7 @@ from typing import List, Optional
 
 import pandas as pd
 import sqlalchemy.exc
-from sqlalchemy import MetaData, Table, asc, create_engine, func, or_, select
+from sqlalchemy import asc, func, or_, select
 from sqlalchemy.engine import URL
 
 from dwclib.common import db
@@ -105,7 +105,7 @@ def read_patients(
         )
     if limit:
         q = q.limit(limit)
-    engine = create_engine(uri)
+    engine = db.get_engine(uri)
     with phase("patients.read_sql") as info, engine.connect() as conn:
         try:
             df = pd.read_sql(q, conn, index_col="patientid")
@@ -176,7 +176,7 @@ def read_patients_dwc_native(
 
     if limit:
         q = q.limit(limit)
-    engine = create_engine(uri)
+    engine = db.get_engine(uri)
     with phase("patients_native.read_sql") as info, engine.connect() as conn:
         df = pd.read_sql(q, conn, index_col="patientid")
         info["rows"] = len(df)
@@ -198,11 +198,10 @@ def build_query(
     numericlabels,
     numericsublabels,
 ):
-    pgdb = create_engine(uri)
-    pgmeta = MetaData()
-    t_patients = Table("patients", pgmeta, autoload_with=pgdb)
+    pgdb = db.get_engine(uri)
+    t_patients = db.reflect_table(pgdb, "patients")
     p = t_patients.c
-    t_patientlabels = Table("patientlabels", pgmeta, autoload_with=pgdb)
+    t_patientlabels = db.reflect_table(pgdb, "patientlabels")
     pl = t_patientlabels.c
 
     if name or firstname:
@@ -264,9 +263,8 @@ def build_query_dwc_native(
     clinicalunit,
     bedlabel,
 ):
-    dwcdb = create_engine(uri)
-    meta = MetaData(schema="_Export")
-    t_patients = Table("Patient_", meta, autoload_with=dwcdb)
+    dwcdb = db.get_engine(uri)
+    t_patients = db.reflect_table(dwcdb, "Patient_", "_Export")
     p = t_patients.c
 
     q = select(
