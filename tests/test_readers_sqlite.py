@@ -233,3 +233,40 @@ def test_native_patient_query(dwc):
     assert pd.Timestamp(row["data_end"]) - pd.Timestamp(row["data_begin"]) == (
         pd.Timedelta(hours=2)
     )
+
+
+def test_read_waves_null_calibration_is_identity(dwc):
+    later = T0 + timedelta(seconds=10)
+    wave = sa.table(
+        "Wave_",
+        sa.column("Id"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("Label"),
+        sa.column("SamplePeriod"),
+        schema="_Export",
+    )
+    sample = sa.table(
+        "WaveSample_",
+        sa.column("WaveId"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("PatientId"),
+        sa.column("WaveSamples", sa.LargeBinary),
+        schema="_Export",
+    )
+    with sa.create_engine(dwc).begin() as conn:
+        conn.execute(
+            wave.insert(),
+            {"Id": 8, "TimeStamp": later, "Label": "Pleth", "SamplePeriod": 8},
+        )
+        conn.execute(
+            sample.insert(),
+            {
+                "WaveId": 8,
+                "TimeStamp": later,
+                "PatientId": PID,
+                "WaveSamples": np.array([7, -3], "<i2").tobytes(),
+            },
+        )
+    df = read_waves(PID, T0, T0 + timedelta(minutes=1), uri=dwc)
+    assert df["Pleth"].dropna().tolist() == [7.0, -3.0]
+    np.testing.assert_allclose(df["II"].dropna().to_numpy(), [-1.0, 0.0, 1.0])
