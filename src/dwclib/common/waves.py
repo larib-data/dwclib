@@ -3,8 +3,24 @@ from pandas.api.types import is_list_like
 from sqlalchemy import join, select
 
 from dwclib.common import db
+from dwclib.common.ids import squeeze_ids
 from dwclib.common.meta import waves_meta
 from dwclib.common.timing import phase
+
+
+def single_patient(patientid):
+    """Unwrap a one-element list; refuse several patients.
+
+    read_waves aligns samples per label, so several patients would be merged
+    into the same columns. Use read_wave_chunks and unfold_wave_chunks instead.
+    """
+    patientid = squeeze_ids(patientid)
+    if is_list_like(patientid):
+        raise ValueError(
+            "read_waves reads a single patient: for several, use "
+            "read_wave_chunks then unfold_wave_chunks"
+        )
+    return patientid
 
 
 def run_waves_query(uri, dtbegin, dtend, patientid, labels):

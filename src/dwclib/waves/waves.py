@@ -9,7 +9,7 @@ from dwclib.common import db
 from dwclib.common.meta import waves_meta
 from dwclib.common.timing import phase
 from dwclib.common.wave_unfold import to_utc_index, unfold_chunks
-from dwclib.common.waves import run_waves_query
+from dwclib.common.waves import run_waves_query, single_patient
 
 
 def read_waves(
@@ -57,6 +57,7 @@ def read_waves(
         uri = db.get_dwcuri()
     if labels is None:
         labels = []
+    patientid = single_patient(patientid)
     with phase("waves.total") as info:
         df = run_waves_query(uri, dtbegin, dtend, patientid, labels)
         out = unfold_pandas_dataframe(df)
