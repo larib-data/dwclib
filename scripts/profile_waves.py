@@ -4,15 +4,19 @@ Run it from a machine that can reach the DWC SQL Server (same config.ini as
 dwclib), on a patient/window that is known to be slow:
 
     uv run python scripts/profile_waves.py PATIENT_ID 2026-01-01T08:00 2026-01-01T11:15
-    uv run python scripts/profile_waves.py PATIENT_ID BEGIN END --plan --bulk-minutes 10
+    uv run python scripts/profile_waves.py PATIENT_ID BEGIN END --library --numerics --bulk-minutes 10
 
 It splits the time into: connection, table reflection, SQL execution, row
 transfer, DataFrame building, the old per-chunk unfold vs dwclib's vectorised
 one (checked equal), and parquet writing. It also records
-statistics on the wave chunks (sizes, sample periods, overlaps), and checks
-that the query returns every chunk in the window: dwclib filters Wave_ by the
-same time window, which drops chunks if Wave_ rows are wave definitions dated
-before the window ("join_completeness" in the report).
+statistics on the wave chunks (sizes, sample periods, overlaps).
+
+dwclib joins each chunk (WaveSample_) to its Wave_ row, and each value
+(NumericValue_) to its Numeric_ row, filtering both sides on the window (the
+Wave_ side widened by dwclib's WAVE_MARGIN). "wave_row_lag" in the report
+measures how far a chunk's Wave_ row is stamped from the chunk itself, so we
+know whether that margin is enough; "numeric_row_lag" does the same for
+numerics. Both are cheap (one patient, one window).
 
 Options:
   --plan            also capture the SQL Server *actual* execution plan
@@ -22,6 +26,13 @@ Options:
                     id redacted, but still contains the window dates.
   --library         also time a plain dwclib.read_waves() call (a second DB read,
                     so the server cache is warm) with dwclib's timing logs.
+  --numerics        also profile dwclib.read_numerics on the same patient/window:
+                    SQL execution and transfer, then dwclib's own phases
+                    (read_sql, postprocess, pivot), and numeric_row_lag.
+  --completeness    also run the exhaustive check that no chunk is lost by the
+                    join (looks Wave_ up by id: about 5 minutes on a 6.5 h stay).
+  --skip-legacy     skip the old per-chunk unfold (about 2 minutes on 6.5 h)
+                    and its equality check.
   --bulk-minutes N  also time the same query for ALL patients over the first N
                     minutes of the window: measures the throughput of a
                     "time slice" export instead of a per-patient one.
@@ -40,7 +51,8 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -52,8 +64,9 @@ import sqlalchemy as sa
 import dwclib
 from dwclib.common import db
 from dwclib.common.meta import waves_meta
+from dwclib.common.numerics import build_numerics_query
 from dwclib.common.wave_unfold import unfold_row
-from dwclib.common.waves import build_waves_query
+from dwclib.common.waves import WAVE_MARGIN, build_waves_query
 from dwclib.waves.waves import unfold_pandas_dataframe, unfold_wave_chunks
 
 SHOWPLAN_NS = {"p": "http://schemas.microsoft.com/sqlserver/2004/07/showplan"}
@@ -144,6 +157,78 @@ def chunk_stats(df: pd.DataFrame) -> dict:
             "samples": int(nsamp.sum()),
         }
     return stats
+
+
+def row_lag(
+    conn,
+    values: str,
+    id_column: str,
+    payload: str,
+    definitions: str,
+    patientid,
+    begin,
+    end,
+    margin: timedelta,
+    search: timedelta = timedelta(minutes=10),
+) -> dict:
+    """How far each value's definition row is stamped from the value itself.
+
+    ``values`` (WaveSample_ / NumericValue_) is joined to ``definitions``
+    (Wave_ / Numeric_) by id, the definition side searched ``search`` around
+    the window. Only counts and lag statistics are reported.
+    """
+    v = sa.table(
+        values,
+        sa.column("TimeStamp"),
+        sa.column(id_column),
+        sa.column("PatientId"),
+        sa.column(payload),
+        schema="_Export",
+    )
+    d = sa.table(definitions, sa.column("Id"), sa.column("TimeStamp"), schema="_Export")
+    in_window = sa.and_(
+        v.c.PatientId == patientid,
+        v.c.TimeStamp >= begin,
+        v.c.TimeStamp < end,
+        v.c[payload].is_not(None),
+    )
+    count = sa.select(sa.func.count()).where(in_window)
+    n_values = conn.execute(count.with_hint(v, "WITH (NOLOCK)")).scalar_one()
+    q = (
+        sa.select(v.c.TimeStamp, d.c.TimeStamp)
+        .select_from(sa.join(v, d, v.c[id_column] == d.c.Id))
+        .where(in_window)
+        .where(d.c.TimeStamp >= begin - search, d.c.TimeStamp < end + search)
+        .with_hint(v, "WITH (NOLOCK)")
+        .with_hint(d, "WITH (NOLOCK)")
+    )
+    rows = conn.execute(q).fetchall()
+    out = {
+        "values_in_window": int(n_values),
+        f"joined_within_{search}": len(rows),
+        f"unmatched_within_{search}": max(int(n_values) - len(rows), 0),
+        "duplicated_by_join": max(len(rows) - int(n_values), 0),
+        "margin": str(margin),
+    }
+    if not rows:
+        return out
+    stamps = pd.DataFrame(rows, columns=["value", "definition"])
+    lag = pd.to_datetime(stamps["definition"], utc=True) - pd.to_datetime(
+        stamps["value"], utc=True
+    )
+    lag_ms = lag.dt.total_seconds().to_numpy() * 1000
+    out["lag_ms"] = {
+        name: round(float(np.quantile(lag_ms, f)), 1)
+        for name, f in [
+            ("min", 0),
+            ("p01", 0.01),
+            ("p50", 0.5),
+            ("p99", 0.99),
+            ("max", 1),
+        ]
+    }
+    out["beyond_margin"] = int((np.abs(lag_ms) >= margin.total_seconds() * 1000).sum())
+    return out
 
 
 def join_completeness(conn, patientid, begin, end) -> dict:
@@ -315,6 +400,9 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, default=Path("profile_out"))
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--library", action="store_true")
+    ap.add_argument("--numerics", action="store_true")
+    ap.add_argument("--completeness", action="store_true")
+    ap.add_argument("--skip-legacy", action="store_true")
     ap.add_argument("--bulk-minutes", type=float, default=0)
     args = ap.parse_args()
 
@@ -381,8 +469,17 @@ def profile(args, report: Report) -> None:
     )
     columns = list(result.keys())
     if args.labels:
-        report.data["join_completeness"] = "skipped: --labels filters on Wave_"
+        report.data["wave_row_lag"] = "skipped: --labels filters on Wave_"
     else:
+        with report.timed("sql.wave_row_lag") as info:
+            lag = row_lag(
+                conn, "WaveSample_", "WaveId", "WaveSamples", "Wave_",
+                args.patientid, begin, end, WAVE_MARGIN,
+            )  # fmt: skip
+            lag["chunks_returned_by_dwclib_query"] = len(rows)
+            report.data["wave_row_lag"] = lag
+            info.update(lag.get("lag_ms", {}), beyond_margin=lag.get("beyond_margin"))
+    if args.completeness and not args.labels:
         with report.timed("sql.join_completeness") as info:
             jc = join_completeness(conn, args.patientid, begin, end)
             jc["chunks_returned_by_dwclib_query"] = len(rows)
@@ -409,9 +506,10 @@ def profile(args, report: Report) -> None:
     with report.timed("py.chunk_stats"):
         report.data["chunks"] = chunk_stats(df)
     legacy = wide = long = None
-    with report.timed("py.unfold_legacy (per chunk)") as info:
-        legacy = unfold_legacy(df)
-        info.update(shape=list(legacy.shape))
+    if not args.skip_legacy:
+        with report.timed("py.unfold_legacy (per chunk)") as info:
+            legacy = unfold_legacy(df)
+            info.update(shape=list(legacy.shape))
     with report.timed("py.unfold_dwclib (wide, read_waves)") as info:
         wide = unfold_pandas_dataframe(df)
         info.update(shape=list(wide.shape), ram_mib=mib(wide.memory_usage().sum()))
@@ -436,18 +534,12 @@ def profile(args, report: Report) -> None:
 
     if args.library:
         print("dwclib.read_waves (second read, warm server cache)")
-        logs: list[str] = []
-        handler = logging.Handler()
-        handler.emit = lambda rec: logs.append(rec.getMessage())  # type: ignore[method-assign]
-        tlog = logging.getLogger("dwclib.timing")
-        tlog.addHandler(handler)
-        tlog.setLevel(logging.DEBUG)
-        with report.timed("library.read_waves"):
+        with timing_logs() as logs, report.timed("library.read_waves"):
             dwclib.read_waves(args.patientid, begin, end, labels=args.labels, uri=uri)
-        tlog.removeHandler(handler)
-        for line in logs:
-            print("    " + line)
         report.data["library_timing_log"] = logs
+
+    if args.numerics:
+        profile_numerics(args, engine, uri, begin, end, report)
 
     if args.plan:
         print("Execution plan")
@@ -481,6 +573,54 @@ def profile(args, report: Report) -> None:
         rows = None
 
     engine.dispose()
+
+
+@contextmanager
+def timing_logs():
+    """Collect (and print) dwclib's timing log lines emitted in the block."""
+    logs: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda rec: logs.append(rec.getMessage())  # type: ignore[method-assign]
+    tlog = logging.getLogger("dwclib.timing")
+    level = tlog.level
+    tlog.addHandler(handler)
+    tlog.setLevel(logging.DEBUG)
+    try:
+        yield logs
+    finally:
+        tlog.removeHandler(handler)
+        tlog.setLevel(level)
+        for line in logs:
+            print("    " + line)
+
+
+def profile_numerics(args, engine, uri, begin, end, report: Report) -> None:
+    print("Numerics: SQL side")
+    q = build_numerics_query(engine, begin, end, args.patientid, [], [])
+    with engine.connect() as conn:
+        with report.timed("numerics.sql.execute (until first rows)"):
+            result = conn.execute(q)
+        with report.timed("numerics.sql.fetchall (transfer)") as info:
+            rows = result.fetchall()
+            info.update(rows=len(rows), labels=len({r[2] for r in rows}))
+            info["sublabels"] = len({r[3] for r in rows})
+        returned = len(rows)
+        rows = None
+        with report.timed("numerics.sql.row_lag") as info:
+            lag = row_lag(
+                conn, "NumericValue_", "NumericId", "Value", "Numeric_",
+                args.patientid, begin, end, timedelta(0),
+            )  # fmt: skip
+            lag["values_returned_by_dwclib_query"] = returned
+            lag["values_lost_by_dwclib_query"] = lag["values_in_window"] - returned
+            report.data["numeric_row_lag"] = lag
+            info["lost"] = lag["values_lost_by_dwclib_query"]
+            info.update(lag.get("lag_ms", {}))
+    print("dwclib.read_numerics (second read, warm server cache)")
+    with timing_logs() as logs, report.timed("library.read_numerics") as info:
+        df = dwclib.read_numerics(args.patientid, begin, end, uri=uri)
+        info["shape"] = list(df.shape)
+    report.data["library_numerics_timing_log"] = logs
 
 
 def print_plan(plan) -> None:
