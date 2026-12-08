@@ -12,17 +12,37 @@ would take weeks.
 
 ## Where the time goes (6.5 h stay, 10 wave labels, 104 MiB of chunks)
 
-| step                                   | before fixes | `perf/waves-fast` (first version) |
-|----------------------------------------|-------------:|----------------------------------:|
-| connect, login, reflect tables         |        0.2 s |                             0.2 s |
-| SQL query and transfer                 |        3.3 s |                             3.3 s |
-| decode chunks into samples             |    ~80 s (1) |                            25.7 s |
-| build the wide frame (one column/label)|  (included)  |                            46.1 s |
-| `read_waves` total                     |       84.8 s |                            76.3 s |
+| step                                   | before fixes | first "fast" | now (`daf0d90`) |
+|----------------------------------------|-------------:|-------------:|----------------:|
+| connect, login, reflect tables         |        0.2 s |        0.2 s |           0.1 s |
+| SQL query and transfer                 |        3.3 s |        3.3 s |           3.4 s |
+| decode chunks into samples             |    ~80 s (1) |       25.7 s |           6.8 s |
+| build the wide frame (one column/label)|  (included)  |       46.1 s |           5.7 s |
+| `read_waves` total                     |       84.8 s |       76.3 s |      **16.3 s** |
 
-(1) The old per-chunk code took 124 s inside the profiling script.
+(1) The old per-chunk code took 108–124 s inside the profiling script.
 
-The database answers in about 3 s; the rest is Python.
+The server's CPU is about 5× slower than a laptop: the old code took 108 s
+there against 22 s locally. The bulk export doesn't decode, so the
+remaining 12 s of Python don't matter for it.
+
+Numerics, same stay: `read_numerics` takes **39 s**, of which 36.5 s is
+`read_sql`. The query starts returning rows in 0.9 s, then fetching 914k rows
+takes 30 s (about 30k rows/s). Postprocess (1.6 s) and pivot (0.7 s) are
+small.
+
+## What is on the server (`dwc_inventory.py`)
+
+| database | waves | numerics | est. wave blobs | est. numeric values |
+|---|---|---|---:|---:|
+| archive (`...2025`) | 2023-04-26 → 2026-05-13 | same | ~6,960 GiB | ~25.8 billion |
+| live | 2026-04-30 → 2026-11-18 | 2024-09-09 → 2026-11-18 | ~390 GiB | ~1.7 billion |
+
+The estimates extrapolate two one-hour samples per month (03:00 and 15:00
+UTC). There are typically 15–60 patients monitored at the same time, with more
+at 15:00. The two databases overlap from 2026-04-30 to 2026-05-13 (waves) and
+from 2024-09 (numerics), so the export will hold some duplicates. The live
+database has no data after 2026-11-18.
 
 ## Tracker
 
@@ -73,15 +93,28 @@ The database answers in about 3 s; the rest is Python.
 
 ### Not yet known
 
-- ❓ **Numerics** (35 s for the 6.5 h stay): SQL or Python? Run the profile
-  with `--numerics`.
-- ❓ **Do numerics lose values at the window edges** like waves did? See
-  `numeric_row_lag` in the profile.
-- ❓ **Throughput of the bulk export:** 1 vs 2 workers, 10 vs 60 min slices.
-  First sample: all patients, 10 min, 22 patients, 41 MiB in 3 s (15 MiB/s).
-- ❓ **What is on the server:** one database or several (one per year?), and
-  their date ranges. The configured database is named `...2025` but holds
-  2023 data. Run `dwc_inventory.py`.
+- ❓ **Why fetching numerics is slow** (30k rows/s): our CPU converting rows
+  in Python, the driver, or the server streaming? To measure: CPU time
+  against wall time, and query variants.
+- ❓ **Throughput with 2 workers.**
+- ❓ **Why the live database stops on 2026-11-18:** is there a newer database
+  or feed we can't see?
+
+### Learned on 2026-12-08 (second profile and inventory)
+
+- ✅ **`read_waves`: 76 s → 16.3 s on the server**, with output identical to
+  the old code (10 labels, 11.8M rows).
+- ✅ **No chunk lost any more:** 45,697 of 45,697 returned. A chunk's `Wave_`
+  row is stamped between 25 s before and 11 s after the chunk. The 1 min
+  margin covers that twice over.
+- ✅ **Bulk waves read is fast:** all patients for 60 min (31 patients,
+  254 MiB) took 4.6 s, i.e. 57 MiB/s. At that rate, all waves (~7.3 TiB) take
+  about 40 h with one worker.
+- ❌ **Numerics lose values:** 536 of 914,554 (0.06%). The `Numeric_` row is
+  stamped between −187 s and +175 s from its value, and for 486 values it
+  wasn't found within ±10 min at all. A time margin can't fix this reliably.
+- ❌ **Numerics are now the bottleneck:** ~27.5 billion values at 30k rows/s
+  is about 10 days with one worker.
 
 ## How the export will work
 
