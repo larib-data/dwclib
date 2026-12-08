@@ -227,7 +227,10 @@ def row_lag(
             ("max", 1),
         ]
     }
-    out["beyond_margin"] = int((np.abs(lag_ms) >= margin.total_seconds() * 1000).sum())
+    if margin:
+        out["beyond_margin"] = int(
+            (np.abs(lag_ms) >= margin.total_seconds() * 1000).sum()
+        )
     return out
 
 
@@ -437,7 +440,8 @@ def profile(args, report: Report) -> None:
 
     print("SQL side")
     with report.timed("sql.create_engine"):
-        engine = sa.create_engine(uri)
+        # Errors would otherwise quote the bound parameters: the patient id.
+        engine = sa.create_engine(uri, hide_parameters=True)
     try:
         import pymssql  # noqa: F401
 

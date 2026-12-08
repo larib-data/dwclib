@@ -10,9 +10,9 @@ For each database on the server whose name matches --like (default
 ``%PatientData%``) and that this login can open, it reports:
 
 - the first and last TimeStamp of _Export.WaveSample_ and _Export.NumericValue_;
-- per month, two one-hour samples (03:00 and 15:00 UTC on the 15th): wave
-  chunks, MiB of packed samples, numeric values and distinct patients, all
-  counted on the server;
+- per month, two one-hour samples (03:00 and 15:00 UTC, on the middle day
+  of that month's data): wave chunks, MiB of packed samples, numeric values
+  and distinct patients, all counted on the server;
 - an estimate of the whole volume, and of the export time at --mib-per-s
   (default 15, the all-patients rate measured by profile_waves --bulk-minutes).
 
@@ -108,17 +108,25 @@ def sample_hour(conn, t: Tables, start: pd.Timestamp) -> dict:
 
 
 def months(first: pd.Timestamp, last: pd.Timestamp):
-    """(month start, hours of data in that month) from first to last."""
+    """(month start, first, end) of the data in each month from first to last."""
     month = first.tz_convert("UTC").tz_localize(None).to_period("M")
     end = last.tz_convert("UTC").tz_localize(None).to_period("M")
     while month <= end:
         lo = max(month.start_time.tz_localize("UTC"), first)
         hi = min((month + 1).start_time.tz_localize("UTC"), last)
-        yield (
-            month.start_time.tz_localize("UTC"),
-            max((hi - lo) / pd.Timedelta(hours=1), 0),
-        )
+        yield month.start_time.tz_localize("UTC"), lo, hi
         month += 1
+
+
+def sample_starts(lo: pd.Timestamp, hi: pd.Timestamp) -> list[pd.Timestamp]:
+    """One-hour samples inside [lo, hi): SAMPLE_HOURS on the span's middle day."""
+    hour = pd.Timedelta(hours=1)
+    day = (lo + (hi - lo) / 2).floor("D")
+    starts = [day + h * hour for h in SAMPLE_HOURS]
+    starts = [s for s in starts if lo <= s and s + hour <= hi]
+    if not starts and hi - lo >= hour:  # less than a day of data: its first hour
+        starts = [lo]
+    return starts
 
 
 def survey(conn, t: Tables, mib_per_s: float) -> dict:
@@ -134,11 +142,11 @@ def survey(conn, t: Tables, mib_per_s: float) -> dict:
         return out
     per_month = []
     total_mib = total_chunks = total_values = 0.0
-    for start, hours in months(first, last):
-        samples = [
-            sample_hour(conn, t, start + pd.Timedelta(days=14, hours=h))
-            for h in SAMPLE_HOURS
-        ]
+    for start, lo, hi in months(first, last):
+        hours = max((hi - lo) / pd.Timedelta(hours=1), 0)
+        samples = [sample_hour(conn, t, h) for h in sample_starts(lo, hi)]
+        if not samples:  # under an hour of data: negligible
+            continue
         mean = {k: sum(s[k] for s in samples) / len(samples) for k in samples[0]}
         per_month.append(
             {
