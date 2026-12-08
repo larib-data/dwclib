@@ -48,6 +48,11 @@ The database answers in about 3 s; the rest is Python.
   dropped because their `Wave_` row fell after the window. `Wave_` is now
   searched one minute beyond both edges. *The real lag is to be measured
   (`wave_row_lag` in the profile).*
+- ✅ **Time-zone-aware bounds** (`09f1da3`, found in review). pymssql drops the
+  offset of aware datetimes: a Europe/Paris bound was read as UTC (1 h off),
+  and summer times were sent as invalid strings. Waves and numerics bounds
+  are now converted to UTC first. Naive bounds are still taken as UTC.
+  Enumerations, alerts and the dask readers still have this older bug.
 
 ### Didn't work, and why
 
