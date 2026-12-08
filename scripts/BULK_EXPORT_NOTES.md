@@ -95,10 +95,10 @@ database has no data after 2026-11-18.
 
 ### Not yet known
 
-- ❓ **Why fetching numerics is slow** (30k rows/s): our CPU converting rows
-  in Python, the driver, or the server streaming? To measure: CPU time
-  against wall time, and query variants.
-- ❓ **Throughput with 2 workers.**
+- ❓ **How much of the remaining per-row cost is `Value`** (NUMERIC, turned
+  into a Python `Decimal`)?
+- ❓ **Would a columnar driver** (Arrow output, no Python object per value)
+  be worth an offline install? Likely 10× or more, untested.
 - ❓ **Why the live database stops on 2026-11-18:** is there a newer database
   or feed we can't see?
 
@@ -118,6 +118,29 @@ database has no data after 2026-11-18.
 - ❌ **Numerics are now the bottleneck:** ~27.5 billion values at 30k rows/s
   is about 10 days with one worker.
 
+### Learned on 2026-12-08 (`profile_fetch.py`)
+
+- ✅ **The server is not the bottleneck.** Counting and checksumming the
+  1.15M `NumericValue_` rows of the long stay on the server takes 1 s;
+  fetching them takes 35 s.
+- ✅ **Our CPU is.** In every fetch variant, CPU time is 98–99% of wall time.
+  The driver (pymssql) builds one Python object per value (`datetime` with
+  time zone, `UUID`, `Decimal`) at about 30 µs per row. Pandas and SQLAlchemy
+  add little: 31 s for dwclib against 24 s for the bare driver.
+- ✅ **Cheaper types help: 1.75×.** With timestamps sent as integers and
+  uniqueidentifiers as 16 bytes, all columns of the stay come in 20 s instead
+  of 35 s. Fetching in batches changes nothing.
+- ✅ **Several processes help: 4 processes ≈ 2.8× one.** Each process gets
+  about 30% slower (its own CPU time grows too, so it's our machine, not the
+  server).
+- ℹ️ **20% of `NumericValue_` rows have no `Value`** (1.15M rows, 914k with a
+  value). dwclib drops them on purpose; the copy keeps them.
+- ℹ️ **`Numeric_` is big:** one row per ~4 values (64k rows per 10 min), not
+  a small definition table.
+- ℹ️ **Types:** timestamps are `datetimeoffset`; `PatientId` and
+  `CompoundValueId` are `uniqueidentifier`; `Value`, the calibrations and
+  limits are `NUMERIC`.
+
 ## Decisions
 
 - **Every column of every table is exported.** We are the cold storage: a
@@ -134,11 +157,15 @@ and the 60 min all-patient slice.
 |---|---:|---:|---:|
 | per patient, old code (85 s waves per 104 MiB) | ~71 days | ~14 days | **~85 days** |
 | per patient, `perf/waves-fast` (16 s per 104 MiB; 39 s per 914k values) | ~14 days | ~14 days | **~27 days** |
-| copy the tables (57 MiB/s; ~30k values/s, to confirm) | ~1.5 days | ~11 days | **~12 days** |
+| copy the tables, all columns, as fetched today (measured) | ~1.8 days | ~15 days | **~17 days** |
+| same, compact types | ~1.8 days | ~11 days | **~13 days** |
+| compact types, 4 processes (≈ 2.8×) | ~0.6 day | ~4 days | **~4.5 days** |
 
-Copying is ~9× faster for waves, but numerics stay as slow either way: both
-methods fetch the same rows one by one. Hence the next investigation
-(`profile_fetch.py`), and the test with 2 or 4 processes.
+The copy rows are measured on a 10 min all-patient slice (`profile_fetch.py`).
+They include what dwclib doesn't read: the rows without a value (+26%),
+the `Numeric_` table, every column, and the conversion to Arrow. Per numeric
+value, copying costs about the same as reading per patient; the gains come
+from waves (no decoding), cheaper types and processes.
 
 ## How the export will work
 
