@@ -95,10 +95,8 @@ database has no data after 2026-11-18.
 
 ### Not yet known
 
-- ❓ **How much of the remaining per-row cost is `Value`** (NUMERIC, turned
-  into a Python `Decimal`)?
-- ❓ **Would a columnar driver** (Arrow output, no Python object per value)
-  be worth an offline install? Likely 10× or more, untested.
+- ❓ **Network ceiling:** 4 processes reach ~109 MiB/s, which looks like a
+  saturated 1 Gbit/s link. If so, 2 processes may already be enough.
 - ❓ **Why the live database stops on 2026-11-18:** is there a newer database
   or feed we can't see?
 
@@ -141,7 +139,28 @@ database has no data after 2026-11-18.
   `CompoundValueId` are `uniqueidentifier`; `Value`, the calibrations and
   limits are `NUMERIC`.
 
-## Decisions
+### Learned on 2026-12-08 (Arrow-native drivers)
+
+Installed offline from wheels: `mssql-python` 1.19.0 (Microsoft, ships its
+own ODBC driver) and `arrow-odbc` 10.7.1.
+
+| fetch | pymssql | mssql-python | arrow-odbc |
+|---|---:|---:|---:|
+| one patient's numerics, all columns (1.15M rows) | 35.0 s | **4.4 s** | 4.6 s |
+| copy of the 4 tables, all patients, 10 min | 11.7 s | **1.7 s** | 2.9 s |
+| same, 4 processes at once (MiB/s, all included) | 18.8 | **79** | 63 |
+
+- ✅ **`mssql-python` is 7–8× faster** than pymssql, and lossless:
+  - timestamps come back as UTC to the microsecond;
+  - `Value` and the other NUMERICs as exact `decimal128(9, 3)`;
+  - uniqueidentifiers as strings.
+
+  Only the original UTC offset isn't kept (the instant is).
+- ❌ **`arrow-odbc`** returns `datetimeoffset` as text and is slower with
+  several processes: not retained.
+- ℹ️ **The bottleneck has moved.** Copying waves now uses half a CPU while it
+  waits: the network or the server sets the pace, no longer our CPU.
+
 
 - **Every column of every table is exported.** We are the cold storage: a
   partial copy is not acceptable (2026-12-08).
@@ -160,6 +179,8 @@ and the 60 min all-patient slice.
 | copy the tables, all columns, as fetched today (measured) | ~1.8 days | ~15 days | **~17 days** |
 | same, compact types | ~1.8 days | ~11 days | **~13 days** |
 | compact types, 4 processes (≈ 2.8×) | ~0.6 day | ~4 days | **~4.5 days** |
+| **mssql-python, 1 process** | ~1 day | ~1.6 days | **~2.6 days** |
+| **mssql-python, 2–4 processes** (network-bound, ~110 MiB/s) | | | **~1–1.5 days** |
 
 The copy rows are measured on a 10 min all-patient slice (`profile_fetch.py`).
 They include what dwclib doesn't read: the rows without a value (+26%),
