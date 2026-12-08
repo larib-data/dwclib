@@ -72,7 +72,9 @@ database has no data after 2026-11-18.
   offset of aware datetimes: a Europe/Paris bound was read as UTC (1 h off),
   and summer times were sent as invalid strings. Waves and numerics bounds
   are now converted to UTC first. Naive bounds are still taken as UTC.
-  Enumerations, alerts and the dask readers still have this older bug.
+  The dask readers reuse these queries, so they are fixed too. Enumerations,
+  alerts and `read_patients` (DWC path) still have this older bug: issue
+  larib-data/dwclib#5.
 
 ### Didn't work, and why
 
@@ -115,6 +117,28 @@ database has no data after 2026-11-18.
   wasn't found within ±10 min at all. A time margin can't fix this reliably.
 - ❌ **Numerics are now the bottleneck:** ~27.5 billion values at 30k rows/s
   is about 10 days with one worker.
+
+## Decisions
+
+- **Every column of every table is exported.** We are the cold storage: a
+  partial copy is not acceptable (2026-12-08).
+- **Patient ids in library error messages:** leave as is.
+
+## Order of magnitude: per patient vs copying the tables (one process)
+
+Volume from the inventory: ~7.3 TiB of wave chunks and ~27.5 billion numeric
+values (~860,000 patient-hours of waves). Rates measured on the 6.5 h stay
+and the 60 min all-patient slice.
+
+| | waves | numerics | total |
+|---|---:|---:|---:|
+| per patient, old code (85 s waves per 104 MiB) | ~71 days | ~14 days | **~85 days** |
+| per patient, `perf/waves-fast` (16 s per 104 MiB; 39 s per 914k values) | ~14 days | ~14 days | **~27 days** |
+| copy the tables (57 MiB/s; ~30k values/s, to confirm) | ~1.5 days | ~11 days | **~12 days** |
+
+Copying is ~9× faster for waves, but numerics stay as slow either way: both
+methods fetch the same rows one by one. Hence the next investigation
+(`profile_fetch.py`), and the test with 2 or 4 processes.
 
 ## How the export will work
 
