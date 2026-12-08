@@ -211,7 +211,8 @@ def odbc_sql(stmt) -> tuple[str, list]:
     from sqlalchemy.dialects.mssql.pyodbc import MSDialect_pyodbc
 
     compiled = stmt.compile(
-        dialect=MSDialect_pyodbc(), compile_kwargs={"render_postcompile": True}
+        dialect=MSDialect_pyodbc(paramstyle="qmark"),
+        compile_kwargs={"render_postcompile": True},
     )
     return str(compiled), [compiled.params[k] for k in compiled.positiontup or []]
 
