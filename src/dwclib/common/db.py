@@ -1,9 +1,11 @@
 import configparser
 import os
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from warnings import warn
 
+import pandas as pd
 from platformdirs import user_config_dir
 from sqlalchemy import MetaData, Table, create_engine
 from sqlalchemy.engine import URL, Engine
@@ -82,6 +84,23 @@ def _engine(uri: str | URL, _pid: int) -> Engine:
     # pre_ping: a cheap check on checkout, so a connection dropped by the
     # server or the network while idle in the pool is replaced, not used.
     return create_engine(uri, pool_pre_ping=True)
+
+
+def naive_utc(bound) -> datetime:
+    """A query time bound (ISO string or datetime) as a naive UTC datetime.
+
+    DWC TimeStamps are datetimeoffset; a naive value is compared as UTC.
+    Aware datetimes must be converted here: pymssql sends them without their
+    offset (Europe/Paris would be read as UTC) or, in summer, as an invalid
+    string. Naive bounds are taken as UTC, as before.
+    """
+    ts = pd.Timestamp(bound)
+    if ts.tz is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    out = ts.to_pydatetime()
+    if not isinstance(out, datetime) or out is pd.NaT:
+        raise ValueError(f"not a time bound: {bound!r}")
+    return out
 
 
 @lru_cache(maxsize=64)

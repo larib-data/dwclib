@@ -6,6 +6,7 @@ so the readers' table reflection and queries run unchanged (the MSSQL
 """
 
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -343,9 +344,21 @@ def test_read_waves_keeps_a_chunk_whose_wave_row_is_stamped_after_the_window(dwc
         "2026-01-01 08:00",
         "2026-01-01T09:00:00+01:00",
         pd.Timestamp("2026-01-01 08:00", tz="UTC"),
+        datetime(2026, 1, 1, 9, 0, tzinfo=ZoneInfo("Europe/Paris")),
     ],
 )
-def test_shifted_bounds_are_naive_utc(bound):
-    from dwclib.common.waves import shifted
+def test_query_bounds_are_naive_utc(bound):
+    from dwclib.common.db import naive_utc
 
-    assert shifted(bound, timedelta(minutes=1)) == datetime(2026, 1, 1, 8, 1)
+    assert naive_utc(bound) == datetime(2026, 1, 1, 8, 0)
+
+
+def test_read_waves_with_bounds_in_a_named_time_zone(dwc):
+    # pymssql would send these without their offset: they must reach the
+    # query as UTC, on both sides of the join.
+    paris = ZoneInfo("Europe/Paris")
+    begin = datetime(2026, 1, 1, 9, 0, tzinfo=paris)  # 08:00 UTC
+    df = read_waves(PID, begin, begin + timedelta(seconds=1), uri=dwc)
+    np.testing.assert_allclose(df["II"].to_numpy(), [-1.0, 0.0, 1.0])
+    nums = read_numerics(PID, begin, begin + timedelta(minutes=2), uri=dwc)
+    assert nums["ARTm"].tolist() == [70.0, 71.0]

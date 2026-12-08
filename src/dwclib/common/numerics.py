@@ -38,11 +38,12 @@ def run_numerics_query(
 def build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels):
     nnt = db.reflect_table(engine, "Numeric_", "_Export")
     nvt = db.reflect_table(engine, "NumericValue_", "_Export")
+    begin, end = db.naive_utc(dtbegin), db.naive_utc(dtend)
 
     nn = select(nnt.c.TimeStamp, nnt.c.Id, nnt.c.Label, nnt.c.SubLabel)
     nn = nn.with_hint(nnt, "WITH (NOLOCK)")
-    nn = nn.where(nnt.c.TimeStamp >= dtbegin)
-    nn = nn.where(nnt.c.TimeStamp < dtend)
+    nn = nn.where(nnt.c.TimeStamp >= begin)
+    nn = nn.where(nnt.c.TimeStamp < end)
     if labels:
         nn = nn.where(nnt.c.Label.in_(labels))
     if sublabels:
@@ -51,8 +52,8 @@ def build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels):
 
     nv = select(nvt.c.TimeStamp, nvt.c.NumericId, nvt.c.Value, nvt.c.PatientId)
     nv = nv.with_hint(nvt, "WITH (NOLOCK)")
-    nv = nv.where(nvt.c.TimeStamp >= dtbegin)
-    nv = nv.where(nvt.c.TimeStamp < dtend)
+    nv = nv.where(nvt.c.TimeStamp >= begin)
+    nv = nv.where(nvt.c.TimeStamp < end)
     nv = nv.where(nvt.c.Value.is_not(None))
     if patientids:
         if is_list_like(patientids):

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pandas as pd
 from pandas.api.types import is_list_like
@@ -13,17 +13,6 @@ from dwclib.common.timing import phase
 # chunk's own time: at the window's edges, a chunk's Wave_ row can fall just
 # outside it. Wave_.Id is unique, so looking a little wider adds no rows.
 WAVE_MARGIN = timedelta(minutes=1)
-
-
-def shifted(bound, delta: timedelta) -> datetime:
-    """A query bound (ISO string or datetime) moved by ``delta``, as naive UTC."""
-    ts = pd.Timestamp(bound)
-    if ts.tz is not None:
-        ts = ts.tz_convert("UTC").tz_localize(None)
-    out = (ts + delta).to_pydatetime()
-    if not isinstance(out, datetime) or out is pd.NaT:
-        raise ValueError(f"not a time bound: {bound!r}")
-    return out
 
 
 def single_patient(patientid):
@@ -63,6 +52,7 @@ def run_waves_query(uri, dtbegin, dtend, patientid, labels):
 def build_waves_query(engine, dtbegin, dtend, patientid, labels):
     wwt = db.reflect_table(engine, "Wave_", "_Export")
     wst = db.reflect_table(engine, "WaveSample_", "_Export")
+    begin, end = db.naive_utc(dtbegin), db.naive_utc(dtend)
 
     ww = select(
         wwt.c.TimeStamp,
@@ -75,16 +65,16 @@ def build_waves_query(engine, dtbegin, dtend, patientid, labels):
         wwt.c.CalibrationScaledLower.label("CSL"),
     )
     ww = ww.with_hint(wwt, "WITH (NOLOCK)")
-    ww = ww.where(wwt.c.TimeStamp >= shifted(dtbegin, -WAVE_MARGIN))
-    ww = ww.where(wwt.c.TimeStamp < shifted(dtend, WAVE_MARGIN))
+    ww = ww.where(wwt.c.TimeStamp >= begin - WAVE_MARGIN)
+    ww = ww.where(wwt.c.TimeStamp < end + WAVE_MARGIN)
     if labels:
         ww = ww.where(wwt.c.Label.in_(labels))
     ww = ww.cte("Wave")
 
     ws = select(wst.c.TimeStamp, wst.c.WaveId, wst.c.WaveSamples, wst.c.PatientId)
     ws = ws.with_hint(wst, "WITH (NOLOCK)")
-    ws = ws.where(wst.c.TimeStamp >= dtbegin)
-    ws = ws.where(wst.c.TimeStamp < dtend)
+    ws = ws.where(wst.c.TimeStamp >= begin)
+    ws = ws.where(wst.c.TimeStamp < end)
     ws = ws.where(wst.c.WaveSamples.is_not(None))
     if patientid is not None and is_list_like(patientid):
         ws = ws.where(wst.c.PatientId.in_(list(patientid)))
