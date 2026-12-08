@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta
+
 import pandas as pd
 from pandas.api.types import is_list_like
 from sqlalchemy import join, select
@@ -6,6 +8,22 @@ from dwclib.common import db
 from dwclib.common.ids import squeeze_ids
 from dwclib.common.meta import waves_meta
 from dwclib.common.timing import phase
+
+# Each chunk has its own Wave_ row, stamped close to (not exactly at) the
+# chunk's own time: at the window's edges, a chunk's Wave_ row can fall just
+# outside it. Wave_.Id is unique, so looking a little wider adds no rows.
+WAVE_MARGIN = timedelta(minutes=1)
+
+
+def shifted(bound, delta: timedelta) -> datetime:
+    """A query bound (ISO string or datetime) moved by ``delta``, as naive UTC."""
+    ts = pd.Timestamp(bound)
+    if ts.tz is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    out = (ts + delta).to_pydatetime()
+    if not isinstance(out, datetime) or out is pd.NaT:
+        raise ValueError(f"not a time bound: {bound!r}")
+    return out
 
 
 def single_patient(patientid):
@@ -57,8 +75,8 @@ def build_waves_query(engine, dtbegin, dtend, patientid, labels):
         wwt.c.CalibrationScaledLower.label("CSL"),
     )
     ww = ww.with_hint(wwt, "WITH (NOLOCK)")
-    ww = ww.where(wwt.c.TimeStamp >= dtbegin)
-    ww = ww.where(wwt.c.TimeStamp < dtend)
+    ww = ww.where(wwt.c.TimeStamp >= shifted(dtbegin, -WAVE_MARGIN))
+    ww = ww.where(wwt.c.TimeStamp < shifted(dtend, WAVE_MARGIN))
     if labels:
         ww = ww.where(wwt.c.Label.in_(labels))
     ww = ww.cte("Wave")

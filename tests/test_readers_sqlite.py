@@ -288,3 +288,64 @@ def test_read_waves_refuses_several_patients(dwc):
     # A one-element list is one patient.
     one = read_waves([PID], *window, uri=dwc)  # ty: ignore[invalid-argument-type]
     assert list(one.columns) == ["II"]
+
+
+def test_read_waves_keeps_a_chunk_whose_wave_row_is_stamped_after_the_window(dwc):
+    # Seen on the server: the Wave_ row of the window's last chunks is stamped
+    # a little after the chunk itself, so it falls outside the window.
+    end = T0 + timedelta(minutes=1)
+    last = end - timedelta(seconds=1)
+    wave = sa.table(
+        "Wave_",
+        sa.column("Id"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("Label"),
+        sa.column("SamplePeriod"),
+        schema="_Export",
+    )
+    sample = sa.table(
+        "WaveSample_",
+        sa.column("WaveId"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("PatientId"),
+        sa.column("WaveSamples", sa.LargeBinary),
+        schema="_Export",
+    )
+    with sa.create_engine(dwc).begin() as conn:
+        conn.execute(
+            wave.insert(),
+            {
+                "Id": 9,
+                "TimeStamp": end + timedelta(seconds=5),
+                "Label": "Pleth",
+                "SamplePeriod": 8,
+            },
+        )
+        conn.execute(
+            sample.insert(),
+            {
+                "WaveId": 9,
+                "TimeStamp": last,
+                "PatientId": PID,
+                "WaveSamples": np.array([7, -3], "<i2").tobytes(),
+            },
+        )
+    df = read_waves(PID, T0, end, uri=dwc)
+    assert df["Pleth"].dropna().tolist() == [7.0, -3.0]
+    # The window itself is unchanged: samples are still filtered on their time.
+    assert "Pleth" not in read_waves(PID, T0, last, uri=dwc).columns
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [
+        datetime(2026, 1, 1, 8, 0),
+        "2026-01-01 08:00",
+        "2026-01-01T09:00:00+01:00",
+        pd.Timestamp("2026-01-01 08:00", tz="UTC"),
+    ],
+)
+def test_shifted_bounds_are_naive_utc(bound):
+    from dwclib.common.waves import shifted
+
+    assert shifted(bound, timedelta(minutes=1)) == datetime(2026, 1, 1, 8, 1)
