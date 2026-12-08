@@ -8,7 +8,7 @@ from sqlalchemy.engine import URL
 from dwclib.common import db
 from dwclib.common.meta import waves_meta
 from dwclib.common.timing import phase
-from dwclib.common.wave_unfold import to_utc_index, unfold_chunks
+from dwclib.common.wave_unfold import align_signals, to_utc_index, unfold_chunks
 from dwclib.common.waves import run_waves_query, single_patient
 
 
@@ -169,10 +169,13 @@ def unfold_pandas_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return waves_meta.copy()
     with phase("waves.unfold") as info:
-        columns = {
-            key[0]: pd.Series(v, index=to_utc_index(t), copy=False)
-            for key, t, v in unfold_chunks(df, by=["Label"])
-        }
+        parts = list(unfold_chunks(df, by=["Label"]))
         info["chunks"] = len(df)
     with phase("waves.unfold.assemble"):
-        return pd.DataFrame(columns)
+        union, values = align_signals([(t, v) for _, t, v in parts])
+        return pd.DataFrame(
+            values.T,
+            index=to_utc_index(union),
+            columns=[key[0] for key, _, _ in parts],
+            copy=False,
+        )

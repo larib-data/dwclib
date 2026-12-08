@@ -9,7 +9,7 @@ import pytest
 
 from dwclib import unfold_wave_chunks
 from dwclib.common.meta import waves_meta
-from dwclib.common.wave_unfold import unfold_row
+from dwclib.common.wave_unfold import align_signals, unfold_row
 from dwclib.waves.waves import unfold_pandas_dataframe
 
 T0 = pd.Timestamp("2026-01-01 08:00", tz="UTC")
@@ -62,6 +62,40 @@ def random_chunks(seed=0, pids=("pid-a",)):
 def test_same_frame_as_legacy_on_interleaved_labels():
     df = random_chunks()
     pd.testing.assert_frame_equal(unfold_pandas_dataframe(df), legacy_unfold(df))
+
+
+def test_same_frame_as_legacy_on_shared_and_gappy_grids():
+    # Like real monitors: two leads on the very same 2 ms grid, an 8 ms signal
+    # on that grid with a missing chunk, a 16 ms one off it; chunks unordered.
+    rng = np.random.default_rng(3)
+    rows = []
+    for label, period, phase, skip in [
+        ("II", 2, 0, None),
+        ("V", 2, 0, None),
+        ("ABP", 8, 2, 4),
+        ("Resp", 16, 1, None),
+    ]:
+        for k in range(10):
+            if k != skip:
+                samples = rng.integers(-2000, 2000, 512 // period, dtype=np.int16)
+                rows.append(chunk(phase + 512 * k, label, samples, period))
+    rng.shuffle(rows)
+    df = frame(rows)
+    pd.testing.assert_frame_equal(
+        unfold_pandas_dataframe(df), legacy_unfold(df), check_freq=False
+    )
+
+
+def test_align_signals_fills_gaps_with_nan():
+    a = (np.array([0, 2, 4, 6]), np.array([1, 2, 3, 4], np.float32))
+    b = (np.array([2, 5]), np.array([7, 8], np.float32))
+    union, values = align_signals([a, b, a])
+    np.testing.assert_array_equal(union, [0, 2, 4, 5, 6])
+    nan = np.nan
+    expected = [[1, 2, 3, nan, 4], [nan, 7, nan, 8, nan], [1, 2, 3, nan, 4]]
+    np.testing.assert_array_equal(values, np.array(expected, np.float32))
+    union, values = align_signals([])
+    assert union.size == 0 and values.shape == (0, 0)
 
 
 @pytest.mark.parametrize(

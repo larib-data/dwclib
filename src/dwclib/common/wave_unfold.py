@@ -82,6 +82,9 @@ def unfold_chunks(
     m32, b32 = m.astype(np.float32), b.astype(np.float32)
 
     for key, idx in _group_indices(chunks, by):
+        # SQL returns chunks in no particular order: sorting the chunks (thousands)
+        # keeps the samples (millions) in order, so they rarely need sorting.
+        idx = idx[np.argsort(ts[idx], kind="stable")]
         group_blobs = blobs[idx]
         nbytes = np.fromiter(map(len, group_blobs), np.int64, len(idx))
         if (nbytes & 1).any():  # drop the trailing odd byte of those chunks
@@ -114,6 +117,52 @@ def _group_indices(
     order = np.argsort(codes, kind="stable")
     bounds = np.cumsum(np.bincount(codes, minlength=len(keys)))[:-1]
     yield from zip(keys, np.split(order, bounds))
+
+
+def align_signals(
+    signals: list[tuple[np.ndarray, np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Put signals on their shared time grid, NaN where a signal has no sample.
+
+    Args:
+        signals: ``(timestamps, values)`` per signal, timestamps sorted and unique.
+
+    Returns:
+        The union of all timestamps, sorted, and a float32 array of shape
+        ``(len(signals), len(union))``.
+    """
+    if not signals:
+        return np.array([], np.int64), np.empty((0, 0), np.float32)
+    # Signals mostly share the finest one's grid: start from the longest and add
+    # only the timestamps it lacks, instead of sorting every timestamp again.
+    union = max((t for t, _ in signals), key=len)
+    positions = [_positions(t, union) for t, _ in signals]
+    missing = [
+        t[~_found(t, union, pos)]
+        for (t, _), pos in zip(signals, positions)
+        if not isinstance(pos, slice)
+    ]
+    missing = [m for m in missing if m.size]
+    if missing:
+        union = np.union1d(union, np.concatenate(missing))
+        positions = [_positions(t, union) for t, _ in signals]
+    values = np.full((len(signals), union.size), np.nan, np.float32)
+    for row, (_, v), pos in zip(values, signals, positions):
+        row[pos] = v
+    return union, values
+
+
+def _positions(t: np.ndarray, grid: np.ndarray) -> np.ndarray | slice:
+    """Where each of ``t`` falls in ``grid`` (both sorted); a slice if t is grid."""
+    if t.size == grid.size and np.array_equal(t, grid):
+        return slice(None)
+    return np.searchsorted(grid, t)
+
+
+def _found(t: np.ndarray, grid: np.ndarray, pos: np.ndarray) -> np.ndarray:
+    found = pos < grid.size
+    found[found] = grid[pos[found]] == t[found]
+    return found
 
 
 def to_utc_index(t: np.ndarray) -> pd.DatetimeIndex:
