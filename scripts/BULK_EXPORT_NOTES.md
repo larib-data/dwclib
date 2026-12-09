@@ -42,7 +42,7 @@ The estimates extrapolate two one-hour samples per month (03:00 and 15:00
 UTC). There are typically 15–60 patients monitored at the same time, with more
 at 15:00. The two databases overlap from 2026-04-30 to 2026-05-13 (waves) and
 from 2024-09 (numerics), so the export will hold some duplicates. The live
-database has no data after 2026-11-18.
+database has no data after 2026-11-18: DWC was retired then.
 
 ## Tracker
 
@@ -97,8 +97,8 @@ database has no data after 2026-11-18.
 
 - ❓ **Network ceiling:** 4 processes reach ~109 MiB/s, which looks like a
   saturated 1 Gbit/s link. If so, 2 processes may already be enough.
-- ❓ **Why the live database stops on 2026-11-18:** is there a newer database
-  or feed we can't see?
+- ✅ **Why the live database stops on 2026-11-18:** DWC was retired (replaced
+  by CIM). The export is a one-off.
 
 ### Learned on 2026-12-08 (second profile and inventory)
 
@@ -161,6 +161,10 @@ own ODBC driver) and `arrow-odbc` 10.7.1.
 - ℹ️ **The bottleneck has moved.** Copying waves now uses half a CPU while it
   waits: the network or the server sets the pace, no longer our CPU.
 
+## Decisions
+
+The options still open for the team are in
+[BULK_EXPORT_OPTIONS.md](BULK_EXPORT_OPTIONS.md).
 
 - **Every column of every table is exported.** We are the cold storage: a
   partial copy is not acceptable (2026-12-08).
