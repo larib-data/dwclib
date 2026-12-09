@@ -9,6 +9,28 @@ the `dask` extra for dask support). Python 3.13 or newer.
 The MCP server that used to ship here has moved to
 [laribdb_mcp](https://github.com/larib-data/laribdb_mcp).
 
+### Fast driver
+`pip install "dwclib[fast]"` adds Microsoft's
+[mssql-python](https://github.com/microsoft/mssql-python), which ships its own
+ODBC driver and fetches results as Arrow columns: several times faster than
+pymssql on large numerics or waves queries, with the same DataFrames. dwclib
+uses it whenever it is installed. Two optional keys of the `[dwc]` section of
+`config.ini` control it:
+
+```ini
+[dwc]
+# auto (the default: mssql-python if installed), pymssql or mssql-python
+driver = auto
+# Extra ODBC connection options for mssql-python (this is the default)
+odbc_options = Encrypt=yes;TrustServerCertificate=yes
+```
+
+`dwclib.common.db.set_driver("pymssql")` overrides the config for the session
+(`set_driver(None)` goes back to it). Without internet access, download the
+wheels elsewhere (`pip download mssql-python -d wheels`, for the target
+platform) and install them with
+`pip install --no-index --find-links wheels mssql-python`.
+
 ## Development
 The project is managed with [uv](https://docs.astral.sh/uv/) (`uv_build`
 backend). Linting and formatting moved from nox, flake8 and darglint to ruff;
@@ -31,6 +53,8 @@ uvx pip-audit
     - Move the MCP server to laribdb_mcp
     - Replace nox, flake8 and darglint with ruff and ty; build with uv_build
     - SQLAlchemy below 2.0.42 (newer MSSQL reflection drops DWC columns)
+    - Time bounds of every reader are sent to SQL Server as UTC (#5)
+    - Optional `fast` extra: fetch with mssql-python (Arrow) when installed
 
 - 2026.07.11
     - Update documentation, add MCP server, update dependencies, move from poetry to uv

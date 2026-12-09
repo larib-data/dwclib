@@ -14,7 +14,13 @@ import pytest
 import sqlalchemy as sa
 import sqlalchemy.event
 
-from dwclib import read_numerics, read_waves
+from dwclib import (
+    read_alerts,
+    read_enumerations,
+    read_numerics,
+    read_patients_dwc_native,
+    read_waves,
+)
 from dwclib.patients.patients import build_query_dwc_native
 
 T0 = datetime(2026, 1, 1, 8, 0)
@@ -67,6 +73,31 @@ def dwc(tmp_path):
             sa.Column("TimeStamp", sa.DateTime),
             sa.Column("PatientId", sa.String),
             sa.Column("WaveSamples", sa.LargeBinary),
+        )
+        sa.Table(
+            "Enumeration_",
+            meta,
+            sa.Column("Id", sa.Integer),
+            sa.Column("TimeStamp", sa.DateTime),
+            sa.Column("Label", sa.String),
+        )
+        sa.Table(
+            "EnumerationValue_",
+            meta,
+            sa.Column("EnumerationId", sa.Integer),
+            sa.Column("TimeStamp", sa.DateTime),
+            sa.Column("PatientId", sa.String),
+            sa.Column("Value", sa.String),
+        )
+        sa.Table(
+            "Alert_",
+            meta,
+            sa.Column("AlertId", sa.String),
+            sa.Column("TimeStamp", sa.DateTime),
+            sa.Column("PatientId", sa.String),
+            sa.Column("Source", sa.Integer),
+            sa.Column("Code", sa.Integer),
+            sa.Column("Label", sa.String),
         )
         sa.Table(
             "Patient_",
@@ -132,6 +163,40 @@ def dwc(tmp_path):
                         },
                     ],
                 )
+            conn.execute(
+                t["_Export.Enumeration_"].insert(),
+                [
+                    {"Id": m, "TimeStamp": T0 + timedelta(minutes=m), "Label": "Mode"}
+                    for m in range(3)
+                ],
+            )
+            conn.execute(
+                t["_Export.EnumerationValue_"].insert(),
+                [
+                    {
+                        "EnumerationId": m,
+                        "TimeStamp": T0 + timedelta(minutes=m),
+                        "PatientId": PID,
+                        "Value": f"mode-{m}",
+                    }
+                    for m in range(3)
+                ],
+            )
+            # Two alerts, each seen at two times (one row per alert once read).
+            conn.execute(
+                t["_Export.Alert_"].insert(),
+                [
+                    {
+                        "AlertId": f"alert-{m // 2}",
+                        "TimeStamp": T0 + timedelta(seconds=20 * m),
+                        "PatientId": PID,
+                        "Source": 1,
+                        "Code": 2,
+                        "Label": "ART haute",
+                    }
+                    for m in range(4)
+                ],
+            )
             conn.execute(
                 t["_Export.Wave_"].insert(),
                 [
@@ -362,3 +427,26 @@ def test_read_waves_with_bounds_in_a_named_time_zone(dwc):
     np.testing.assert_allclose(df["II"].to_numpy(), [-1.0, 0.0, 1.0])
     nums = read_numerics(PID, begin, begin + timedelta(minutes=2), uri=dwc)
     assert nums["ARTm"].tolist() == [70.0, 71.0]
+
+
+@pytest.mark.parametrize(
+    ("read", "length"),
+    [
+        (
+            lambda uri, b, e: read_enumerations(PID, b, e, pivot=False, uri=uri),
+            timedelta(minutes=2),
+        ),
+        (lambda uri, b, e: read_alerts(PID, b, e, uri=uri), timedelta(hours=1)),
+        (
+            lambda uri, b, e: read_patients_dwc_native(dtbegin=b, dtend=e, uri=uri),
+            timedelta(minutes=30),
+        ),
+    ],
+    ids=["enumerations", "alerts", "patients_dwc_native"],
+)
+def test_other_readers_with_bounds_in_a_named_time_zone(dwc, read, length):
+    # The same rows as with the equivalent UTC bounds, not an hour off.
+    begin = datetime(2026, 1, 1, 9, 0, tzinfo=ZoneInfo("Europe/Paris"))  # T0
+    utc = read(dwc, T0, T0 + length)
+    assert len(utc)
+    pd.testing.assert_frame_equal(read(dwc, begin, begin + length), utc)

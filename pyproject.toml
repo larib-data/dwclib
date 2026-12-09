@@ -27,6 +27,8 @@ dependencies = [
 [project.optional-dependencies]
 dwcmeta = ["psycopg[binary]>=3.2.3"]
 dask = ["dask[dataframe]>=2024.4.1"]
+# Faster fetches from DWC: Arrow results, with its own Microsoft ODBC driver.
+fast = ["mssql-python>=1.19"]
 
 [project.urls]
 Repository = "https://github.com/larib-data/dwclib"
@@ -51,10 +53,13 @@ select = ["E4", "E7", "E9", "F", "I"]
 include = ["src", "tests"]
 
 [tool.ty.analysis]
-# dask is an optional extra (dwclib.dask)
-allowed-unresolved-imports = ["dask", "dask.**"]
+# Optional extras: dask (dwclib.dask), mssql-python (fast)
+allowed-unresolved-imports = ["dask", "dask.**", "mssql_python", "mssql_python.**"]
 
 [tool.pytest.ini_options]
 addopts = "-ra -q -m 'not live'"
 testpaths = ["tests"]
-markers = ["live: needs a real DWC / DWCmeta database"]
+markers = [
+    "live: needs a real DWC / DWCmeta database",
+    "mssql: needs a SQL Server (DWCLIB_TEST_MSSQL_URI)",
+]

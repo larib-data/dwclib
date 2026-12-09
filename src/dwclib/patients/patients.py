@@ -106,9 +106,10 @@ def read_patients(
     if limit:
         q = q.limit(limit)
     engine = db.get_engine(uri)
-    with phase("patients.read_sql") as info, engine.connect() as conn:
+    with phase("patients.read_sql") as info:
+        info["driver"] = db.fetch_driver(engine)
         try:
-            df = pd.read_sql(q, conn, index_col="patientid")
+            df = db.read_frame(q, engine, index_col="patientid")
         except sqlalchemy.exc.DataError:
             df = pd.DataFrame([])
         info["rows"] = len(df)
@@ -177,8 +178,9 @@ def read_patients_dwc_native(
     if limit:
         q = q.limit(limit)
     engine = db.get_engine(uri)
-    with phase("patients_native.read_sql") as info, engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="patientid")
+    with phase("patients_native.read_sql") as info:
+        info["driver"] = db.fetch_driver(engine)
+        df = db.read_frame(q, engine, index_col="patientid")
         info["rows"] = len(df)
     return df
 
@@ -285,7 +287,7 @@ def build_query_dwc_native(
     if clinicalunit:
         q = q.where(p.ClinicalUnit == clinicalunit)
     if dtbegin:
-        q = q.where(p.Timestamp >= dtbegin)
+        q = q.where(p.Timestamp >= db.naive_utc(dtbegin))
     if dtend:
-        q = q.where(p.Timestamp <= dtend)
+        q = q.where(p.Timestamp <= db.naive_utc(dtend))
     return q

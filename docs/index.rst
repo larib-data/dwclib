@@ -39,6 +39,13 @@ directory (``~/.config/larib-data/config.ini`` on Linux), sections ``[dwc]``
 and ``[dwcmeta]``. Leave the ``uri`` argument out to use them. The file is read
 at call time, so :func:`dwclib.common.db.update_config` takes effect at once.
 
+With the ``fast`` extra (``pip install "dwclib[fast]"``), DWC queries are
+fetched with mssql-python as Arrow columns. Optional ``[dwc]`` keys:
+``driver`` (``auto``, the default, uses mssql-python if installed; or
+``pymssql``, ``mssql-python``) and ``odbc_options`` (default
+``Encrypt=yes;TrustServerCertificate=yes``).
+:func:`dwclib.common.db.set_driver` overrides ``driver`` for the session.
+
 Time windows are half-open: ``dtbegin <= TimeStamp < dtend``.
 
 

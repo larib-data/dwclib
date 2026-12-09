@@ -72,8 +72,8 @@ def run_alerts_query(
         q = build_alerts_query(engine, dtbegin, dtend, patientids)
 
     with phase("alerts.read_sql") as info:
-        with engine.connect() as conn:
-            df = pd.read_sql(q, conn, index_col="begin")
+        info["driver"] = db.fetch_driver(engine)
+        df = db.read_frame(q, engine, index_col="begin")
         info["rows"] = len(df)
 
     metadf = load_alerts_meta()
@@ -84,6 +84,7 @@ def run_alerts_query(
 
 def build_alerts_query(engine, dtbegin, dtend, patientids):
     at = db.reflect_table(engine, "Alert_", "_Export")
+    begin, end = db.naive_utc(dtbegin), db.naive_utc(dtend)
 
     aq = select(
         func.min(at.c.TimeStamp).label("begin"),
@@ -93,8 +94,8 @@ def build_alerts_query(engine, dtbegin, dtend, patientids):
         func.max(at.c.Label).label("alert_label"),
     )
     aq = aq.with_hint(at, "WITH (NOLOCK)")
-    aq = aq.where(at.c.TimeStamp >= dtbegin)
-    aq = aq.where(at.c.TimeStamp < dtend)
+    aq = aq.where(at.c.TimeStamp >= begin)
+    aq = aq.where(at.c.TimeStamp < end)
     aq = aq.group_by(at.c.AlertId)
 
     if patientids:

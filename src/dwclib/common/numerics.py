@@ -25,8 +25,8 @@ def run_numerics_query(
         q = build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels)
 
     with phase("numerics.read_sql") as info:
-        with engine.connect() as conn:
-            df = pd.read_sql(q, conn, index_col="TimeStamp")
+        info["driver"] = db.fetch_driver(engine)
+        df = db.read_frame(q, engine, index_col="TimeStamp")
         info["rows"] = len(df)
     if len(df) == 0:
         return numerics_meta

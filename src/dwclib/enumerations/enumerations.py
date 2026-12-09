@@ -98,8 +98,8 @@ def run_enumerations_query(
         q = build_enumerations_query(engine, dtbegin, dtend, patientids, labels)
 
     with phase("enumerations.read_sql") as info:
-        with engine.connect() as conn:
-            df = pd.read_sql(q, conn, index_col="TimeStamp")
+        info["driver"] = db.fetch_driver(engine)
+        df = db.read_frame(q, engine, index_col="TimeStamp")
         info["rows"] = len(df)
     if len(df) == 0:
         return enumerations_meta
@@ -111,19 +111,20 @@ def run_enumerations_query(
 def build_enumerations_query(engine, dtbegin, dtend, patientids, labels):
     eet = db.reflect_table(engine, "Enumeration_", "_Export")
     evt = db.reflect_table(engine, "EnumerationValue_", "_Export")
+    begin, end = db.naive_utc(dtbegin), db.naive_utc(dtend)
 
     ee = select(eet.c.TimeStamp, eet.c.Id, eet.c.Label)
     ee = ee.with_hint(eet, "WITH (NOLOCK)")
-    ee = ee.where(eet.c.TimeStamp >= dtbegin)
-    ee = ee.where(eet.c.TimeStamp < dtend)
+    ee = ee.where(eet.c.TimeStamp >= begin)
+    ee = ee.where(eet.c.TimeStamp < end)
     if labels:
         ee = ee.where(eet.c.Label.in_(labels))
     ee = ee.cte("Enumeration")
 
     ev = select(evt.c.TimeStamp, evt.c.EnumerationId, evt.c.Value, evt.c.PatientId)
     ev = ev.with_hint(evt, "WITH (NOLOCK)")
-    ev = ev.where(evt.c.TimeStamp >= dtbegin)
-    ev = ev.where(evt.c.TimeStamp < dtend)
+    ev = ev.where(evt.c.TimeStamp >= begin)
+    ev = ev.where(evt.c.TimeStamp < end)
     ev = ev.where(evt.c.Value.is_not(None))
     if patientids:
         if is_list_like(patientids):
