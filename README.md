@@ -31,6 +31,20 @@ wheels elsewhere (`pip download mssql-python -d wheels`, for the target
 platform) and install them with
 `pip install --no-index --find-links wheels mssql-python`.
 
+### Extracting a cohort
+`dwclib-extract STAYS.csv OUT_DIR --workers 3` reads each stay of a CSV
+(columns `patientid`, `dtbegin`, `dtend`; naive bounds are UTC, `dtend`
+excluded) with `read_numerics`, `read_waves`, `read_enumerations` and
+`read_alerts`, and writes one Parquet file per stay and kind:
+`OUT_DIR/<kind>/<patientid>_<begin>_<end>.parquet`, plus `OUT_DIR/manifest.csv`
+(status, rows, time and error of every task). Each worker process reads and
+writes its own stays; 2 to 4 workers were measured 1.8 to 2.8 times faster than
+one, so try 1, 2 and 4 on a trial batch. Existing files are skipped: rerun the
+same command to resume after a crash or Ctrl-C, or to retry failed tasks.
+Options: `--kinds numerics waves ...`, `--driver auto|pymssql|mssql-python`,
+`--retries N`. From Python, `dwclib.extract.extract(stays, out_dir, ...)` also
+takes a dataframe and per-kind `labels`. Run long extractions in tmux or screen.
+
 ## Development
 The project is managed with [uv](https://docs.astral.sh/uv/) (`uv_build`
 backend). Linting and formatting moved from nox, flake8 and darglint to ruff;
@@ -55,6 +69,8 @@ uvx pip-audit
     - SQLAlchemy below 2.0.42 (newer MSSQL reflection drops DWC columns)
     - Time bounds of every reader are sent to SQL Server as UTC (#5)
     - Optional `fast` extra: fetch with mssql-python (Arrow) when installed
+    - `dwclib-extract` / `dwclib.extract`: resumable stay-by-stay extraction to
+      Parquet, in several processes
 
 - 2026.07.11
     - Update documentation, add MCP server, update dependencies, move from poetry to uv

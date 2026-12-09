@@ -24,6 +24,9 @@ dependencies = [
     "pymssql>=2.3,!=2.3.13",
 ]
 
+[project.scripts]
+dwclib-extract = "dwclib.extract:main"
+
 [project.optional-dependencies]
 dwcmeta = ["psycopg[binary]>=3.2.3"]
 dask = ["dask[dataframe]>=2024.4.1"]
