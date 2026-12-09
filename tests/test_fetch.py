@@ -26,7 +26,7 @@ from dwclib import (
     read_wave_chunks,
     read_waves,
 )
-from dwclib.common import db
+from dwclib.common import db, fetch
 from dwclib.common.numerics import build_numerics_query
 
 T0 = datetime(2026, 1, 1, 8, 0, tzinfo=timezone.utc)
@@ -113,12 +113,12 @@ def export_tables() -> sa.MetaData:
 
 @pytest.fixture(autouse=True)
 def driver_from_config(monkeypatch):
-    monkeypatch.setattr(db, "_driver_override", None)
+    monkeypatch.setattr(fetch, "_driver_override", None)
     monkeypatch.setattr(db, "dwc_driver", "auto")
 
 
 def fake_find_spec(installed: bool):
-    real = db.importlib.util.find_spec
+    real = fetch.importlib.util.find_spec
 
     def find_spec(name, *args):
         if name == "mssql_python":
@@ -130,8 +130,8 @@ def fake_find_spec(installed: bool):
 
 @pytest.mark.parametrize("installed", [True, False])
 def test_auto_picks_mssql_python_when_installed(monkeypatch, installed):
-    monkeypatch.setattr(db.importlib.util, "find_spec", fake_find_spec(installed))
-    assert db.resolve_driver() == ("mssql-python" if installed else "pymssql")
+    monkeypatch.setattr(fetch.importlib.util, "find_spec", fake_find_spec(installed))
+    assert fetch.configured_driver() == ("mssql-python" if installed else "pymssql")
 
 
 def test_driver_and_odbc_options_from_config(tmp_path, monkeypatch):
@@ -140,38 +140,43 @@ def test_driver_and_odbc_options_from_config(tmp_path, monkeypatch):
         monkeypatch.setattr(db, name, getattr(db, name))
     dwc = "[dwc]\nuser = u\npass = p\nhost = h\ndbname = d\n"
     db.update_config(dwc + "driver = pymssql\nodbc_options = Encrypt=no\n")
-    assert db.resolve_driver() == "pymssql"
+    assert fetch.configured_driver() == "pymssql"
     assert db.odbc_options == "Encrypt=no"
     db.update_config(dwc + "driver = mssql-python\n")
-    assert db.resolve_driver() == "mssql-python"
+    assert fetch.configured_driver() == "mssql-python"
     assert db.odbc_options == db.DEFAULT_ODBC_OPTIONS
     db.update_config(dwc)
     assert db.dwc_driver == "auto"
     db.update_config(dwc + "driver = odbc\n")
     with pytest.raises(ValueError, match="unknown DWC driver"):
-        db.resolve_driver()
+        fetch.configured_driver()
 
 
 def test_set_driver_overrides_the_config(monkeypatch):
     monkeypatch.setattr(db, "dwc_driver", "mssql-python")
-    db.set_driver("pymssql")
-    assert db.resolve_driver() == "pymssql"
-    db.set_driver(None)
-    assert db.resolve_driver() == "mssql-python"
+    assert fetch.set_driver("pymssql") is None
+    assert fetch.configured_driver() == "pymssql"
+    assert fetch.set_driver(None) == "pymssql"
+    assert fetch.configured_driver() == "mssql-python"
     with pytest.raises(ValueError, match="unknown DWC driver"):
-        db.set_driver("pyodbc")
+        fetch.set_driver("pyodbc")
+    with fetch.using_driver("pymssql"):
+        with pytest.raises(RuntimeError), fetch.using_driver("auto"):
+            raise RuntimeError
+        assert fetch.configured_driver() == "pymssql"
+    assert fetch.configured_driver() == "mssql-python"
 
 
 def test_other_databases_always_use_read_sql(tmp_path):
-    db.set_driver("mssql-python")
+    fetch.set_driver("mssql-python")
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'x.db'}")
-    assert db.fetch_driver(engine) == "pysqlite"
-    df = db.read_frame(sa.select(sa.literal(1).label("a")), engine, index_col="a")
+    assert fetch.driver_for(engine) == "pysqlite"
+    df = fetch.read_frame(sa.select(sa.literal(1).label("a")), engine, index_col="a")
     assert list(df.index) == [1]
     mssql_engine = sa.create_engine("mssql+pymssql://u:p@h/d")
-    assert db.fetch_driver(mssql_engine) == "mssql-python"
-    db.set_driver("pymssql")
-    assert db.fetch_driver(mssql_engine) == "pymssql"
+    assert fetch.driver_for(mssql_engine) == "mssql-python"
+    fetch.set_driver("pymssql")
+    assert fetch.driver_for(mssql_engine) == "pymssql"
 
 
 def test_odbc_connection_string_escapes_braces():
@@ -183,12 +188,12 @@ def test_odbc_connection_string_escapes_braces():
         port=1433,
         database="Phi DWC",
     )
-    assert db.odbc_connection_string(url, "Encrypt=yes;") == (
+    assert fetch.odbc_connection_string(url, "Encrypt=yes;") == (
         "Server=dwc.example,1433;Database={Phi DWC};UID={dom\\user};"
         "PWD={p}}w{;x};Encrypt=yes"
     )
     no_port = sa.engine.URL.create("mssql+pymssql", host="dwc.example")
-    assert db.odbc_connection_string(no_port, "").startswith("Server=dwc.example;")
+    assert fetch.odbc_connection_string(no_port, "").startswith("Server=dwc.example;")
 
 
 def test_reader_query_compiles_to_qmark_sql(monkeypatch):
@@ -202,7 +207,7 @@ def test_reader_query_compiles_to_qmark_sql(monkeypatch):
     q = build_numerics_query(
         None, begin, begin + timedelta(hours=1), [PID, OTHER], ["ART"], ["ARTm"]
     )
-    sql, params = db.odbc_sql(q)
+    sql, params = fetch.odbc_sql(q)
     assert ":" not in sql.replace("::", "") and "%(" not in sql
     assert sql.count("?") == len(params) == 8
     assert sql.count("WITH (NOLOCK)") == 2
@@ -244,7 +249,7 @@ def test_arrow_result_matches_read_sql_of_pymssql_rows():
             "Label": pa.array(columns[6], pa.large_string()),
         }
     )
-    got = db.arrow_to_pandas(table, guids=["PatientId"])
+    got = fetch.arrow_to_pandas(table, guids=["PatientId"])
     assert str(got["TimeStamp"].dtype) == "datetime64[us, UTC]"
     assert got["PatientId"].tolist() == [PID, PID]
     assert isinstance(got["WaveSamples"][0], bytes)
@@ -254,15 +259,98 @@ def test_arrow_result_matches_read_sql_of_pymssql_rows():
     pd.testing.assert_frame_equal(got, expected)
 
 
-def test_decimals_convert_as_float_does():
-    values = [Decimal(i).scaleb(-3) for i in range(-50_000, 50_000, 7)]
-    got = db.arrow_to_pandas(pa.table({"v": pa.array(values, pa.decimal128(9, 3))}))
-    np.testing.assert_array_equal(got["v"].to_numpy(), [float(v) for v in values])
+def pymssql_frame(index: str, values: list, **columns) -> pd.DataFrame:
+    """A frame as read_sql builds it from pymssql rows (object columns)."""
+    return pd.DataFrame({index: values, **columns}).set_index(index)
+
+
+# What pymssql gives for datetimeoffset values: each with its own offset.
+MIXED = [T0, (T0 + timedelta(minutes=1)).astimezone(timezone(timedelta(hours=2)))]
+
+
+def test_alert_times_are_utc_whatever_the_offsets(dwc, monkeypatch):
+    frame = pymssql_frame(
+        "begin", MIXED, end=MIXED[::-1], Source=[1, 1], Code=[2, 2], alert_label="a"
+    )
+    assert frame.index.dtype == object
+    monkeypatch.setattr(fetch, "read_frame", lambda *args, **kwargs: frame.copy())
+    df = read_alerts(PID, T0, T0 + timedelta(hours=1), uri=dwc)
+    utc = pd.to_datetime(MIXED, utc=True)
+    pd.testing.assert_index_equal(df.index, utc, check_names=False)
+    expected_end = pd.Series(utc[::-1], index=df.index, name="end")
+    pd.testing.assert_series_equal(df["end"], expected_end)
+
+
+def test_native_patients_are_the_same_dtypes_whatever_the_driver(dwc, monkeypatch):
+    frame = pymssql_frame(
+        "patientid",
+        [uuid.UUID(PID), uuid.UUID(OTHER.upper())],
+        data_begin=MIXED,
+        data_end=MIXED[::-1],
+        bedlabel="BLOC3",
+    )
+    monkeypatch.setattr(fetch, "read_frame", lambda *args, **kwargs: frame.copy())
+    pymssql = read_patients_dwc_native(uri=dwc)
+    # As mssql-python gives them: lower case strings, UTC.
+    frame = pymssql_frame(
+        "patientid",
+        [PID, OTHER],
+        data_begin=pd.to_datetime(MIXED, utc=True),
+        data_end=pd.to_datetime(MIXED[::-1], utc=True),
+        bedlabel="BLOC3",
+    )
+    mssql_python = read_patients_dwc_native(uri=dwc)
+    assert pymssql.index.name == "patientid"
+    assert pymssql.index.tolist() == [PID, OTHER]
+    assert str(pymssql["data_begin"].dtype).endswith(", UTC]")
+    pd.testing.assert_frame_equal(pymssql, mssql_python)
+
+
+@pytest.mark.parametrize(
+    ("precision", "scale"), [(9, 3), (15, 5), (18, 3), (18, 9), (12, 0), (28, 6)]
+)
+def test_decimals_convert_as_float_does(precision, scale):
+    # Up to 18 digits, unscaled integers / 10**scale when they are exact
+    # floats (|n| <= 2**53); the decimal text beyond. Both are what
+    # float(Decimal) gives, which the arrow cast is not.
+    rng = np.random.default_rng(precision * 100 + scale)
+    top = min(10**precision - 1, 2**62)
+    unscaled = [int(n) for n in rng.integers(-top, top, 20_000)]
+    edges = [0, 1, -1, 2**53, -(2**53), 2**53 + 1, 10**precision - 1]
+    unscaled += [n for n in edges if abs(n) <= top]
+    values = [Decimal(n).scaleb(-scale) for n in unscaled] + [None, None]
+    column = pa.array(values, pa.decimal128(precision, scale))
+    # Sliced chunks, an empty one, one of nulls only.
+    chunks = [column[:0], column[:5], column[5:-2], column[-2:]]
+    table = pa.Table.from_arrays([pa.chunked_array(chunks)], names=["v"])
+    got = fetch.arrow_to_pandas(table)["v"].to_numpy()
+    expected = [float(v) if v is not None else np.nan for v in values]
+    np.testing.assert_array_equal(got, expected)
+
+
+def test_small_decimals_skip_the_text_cast(monkeypatch):
+    def no_text(chunk):
+        raise AssertionError("text cast")
+
+    values = pa.array([Decimal("70.123"), None, Decimal("-0.001")], pa.decimal128(9, 3))
+    monkeypatch.setattr(fetch, "_decimal_text_to_float", no_text)
+    assert fetch._decimal_to_float(values.slice(1)).to_pylist() == [None, -0.001]
+    with pytest.raises(AssertionError, match="text cast"):
+        fetch._decimal_to_float(pa.array([Decimal(2**53 + 1)], pa.decimal128(18, 0)))
+
+
+class DbError(Exception):
+    """A driver error with its SQLSTATE, as mssql-python raises them."""
+
+    def __init__(self, sqlstate: str):
+        super().__init__(f"[{sqlstate}] boom")
+        self.sqlstate = sqlstate
 
 
 class FakeConnection:
-    def __init__(self, fail: bool):
-        self.fail, self.closed = fail, False
+    def __init__(self):
+        self.error: BaseException | None = None
+        self.closed, self.executed = False, 0
 
     def cursor(self):
         return FakeCursor(self)
@@ -278,8 +366,9 @@ class FakeCursor:
         self.conn = conn
 
     def execute(self, sql, *params):
-        if self.conn.fail:
-            raise OSError("connection reset")
+        self.conn.executed += 1
+        if self.conn.error is not None:
+            raise self.conn.error
 
     def arrow(self, batch_size):
         return pa.table({"a": pa.array([1], pa.int32())})
@@ -288,28 +377,75 @@ class FakeCursor:
         pass
 
 
-def test_a_failed_cached_connection_is_replaced_once(monkeypatch):
-    monkeypatch.setattr(db, "_odbc", threading.local())
-    made = []
+class Connections(list[FakeConnection]):
+    """The connections _arrow_query opened, newest last."""
+
+    new_error: BaseException | None = None  # what new connections raise
+
+
+@pytest.fixture
+def connections(monkeypatch) -> Connections:
+    monkeypatch.setattr(fetch, "_odbc", threading.local())
+    made = Connections()
 
     def connect(url):
-        made.append(FakeConnection(fail=False))
+        made.append(FakeConnection())
+        made[-1].error = made.new_error
         return made[-1]
 
-    monkeypatch.setattr(db, "_odbc_connect", connect)
-    url = sa.engine.make_url("mssql+pymssql://u:p@h/d")
-    stmt = sa.select(sa.literal(1).label("a"))
-    db._arrow_query(url, stmt)
-    db._arrow_query(url, stmt)
-    assert len(made) == 1  # cached
-    made[0].fail = True
-    db._arrow_query(url, stmt)
-    assert len(made) == 2 and made[0].closed
-    # A fresh connection that fails too: the error is raised, no loop.
-    made[1].fail = True
-    monkeypatch.setattr(db, "_odbc_connect", lambda url: FakeConnection(fail=True))
-    with pytest.raises(OSError, match="connection reset"):
-        db._arrow_query(url, stmt)
+    monkeypatch.setattr(fetch, "_odbc_connect", connect)
+    return made
+
+
+URL = sa.engine.make_url("mssql+pymssql://u:p@h/d")
+STMT = sa.select(sa.literal(1).label("a"))
+
+
+def test_a_dropped_cached_connection_is_replaced_once(connections):
+    fetch._arrow_query(URL, STMT)
+    fetch._arrow_query(URL, STMT)
+    assert len(connections) == 1  # cached
+    connections[0].error = DbError("08S01")  # communication link failure
+    fetch._arrow_query(URL, STMT)
+    assert len(connections) == 2 and connections[0].closed
+    # Lost again, and the server is down: the retry's error is raised,
+    # chained to the first one, and nothing more is tried.
+    connections[1].error = DbError("08S01")
+    connections.new_error = DbError("08001")
+    with pytest.raises(DbError) as raised:
+        fetch._arrow_query(URL, STMT)
+    assert raised.value.sqlstate == "08001"
+    assert isinstance(cause := raised.value.__cause__, DbError)
+    assert cause.sqlstate == "08S01"
+    assert len(connections) == 3
+    assert connections[1].executed == 2 and connections[2].executed == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [DbError("HYT00"), DbError("22003"), MemoryError(), KeyboardInterrupt()],
+    ids=["timeout", "conversion", "memory", "interrupt"],
+)
+def test_other_errors_are_not_retried(connections, error):
+    fetch._arrow_query(URL, STMT)
+    connections[0].error = error
+    with pytest.raises(type(error)):
+        fetch._arrow_query(URL, STMT)
+    assert connections[0].executed == 2 and len(connections) == 1
+    # Not reused: its state after a failed query is unknown.
+    assert connections[0].closed
+    fetch._arrow_query(URL, STMT)
+    assert len(connections) == 2
+
+
+def test_a_closed_connection_is_replaced(connections):
+    mssql_python = pytest.importorskip("mssql_python")
+    fetch._arrow_query(URL, STMT)
+    connections[0].error = mssql_python.InterfaceError(
+        "Connection is closed", "Connection is closed"
+    )
+    fetch._arrow_query(URL, STMT)
+    assert len(connections) == 2
 
 
 @pytest.fixture
@@ -445,9 +581,9 @@ def mssql_uri():
 )
 def test_mssql_python_matches_pymssql(mssql_uri, read):
     window = (T0, T0 + timedelta(minutes=5))
-    db.set_driver("pymssql")
+    fetch.set_driver("pymssql")
     slow = read(mssql_uri, *window)
-    db.set_driver("mssql-python")
+    fetch.set_driver("mssql-python")
     fast = read(mssql_uri, *window)
     assert len(slow)
     pd.testing.assert_frame_equal(fast, slow)
@@ -460,13 +596,10 @@ def test_mssql_python_native_patients(mssql_uri):
             dtbegin=T0, dtend=T0 + timedelta(hours=3), uri=mssql_uri
         )
 
-    db.set_driver("pymssql")
+    fetch.set_driver("pymssql")
     slow = read()
-    db.set_driver("mssql-python")
+    fetch.set_driver("mssql-python")
     fast = read()
     assert len(slow) == 2
-    # The one difference: pymssql gives the uniqueidentifier index as uuid.UUID,
-    # mssql-python as its (lower case) string.
-    assert isinstance(slow.index[0], uuid.UUID)
-    slow.index = slow.index.map(str).astype(fast.index.dtype)
+    assert sorted(slow.index) == sorted([PID, OTHER])
     pd.testing.assert_frame_equal(fast, slow)

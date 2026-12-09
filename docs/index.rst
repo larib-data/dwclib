@@ -45,7 +45,11 @@ fetched with mssql-python as Arrow columns. Optional ``[dwc]`` keys:
 ``driver`` (``auto``, the default, uses mssql-python if installed; or
 ``pymssql``, ``mssql-python``) and ``odbc_options`` (default
 ``Encrypt=yes;TrustServerCertificate=yes``).
-:func:`dwclib.common.db.set_driver` overrides ``driver`` for the session.
+:func:`~dwclib.common.fetch.set_driver` overrides ``driver`` for the session,
+:func:`~dwclib.common.fetch.using_driver` for a ``with`` block.
+
+.. autofunction:: dwclib.common.fetch.set_driver
+.. autofunction:: dwclib.common.fetch.using_driver
 
 Time windows are half-open: ``dtbegin <= TimeStamp < dtend``.
 

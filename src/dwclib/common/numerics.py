@@ -6,7 +6,7 @@ from pandas.api.types import is_list_like
 from sqlalchemy import join, select
 from sqlalchemy.engine import URL
 
-from dwclib.common import db
+from dwclib.common import db, fetch
 from dwclib.common.meta import numerics_meta
 from dwclib.common.timing import phase
 
@@ -25,8 +25,8 @@ def run_numerics_query(
         q = build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels)
 
     with phase("numerics.read_sql") as info:
-        info["driver"] = db.fetch_driver(engine)
-        df = db.read_frame(q, engine, index_col="TimeStamp")
+        info["driver"] = fetch.driver_for(engine)
+        df = fetch.read_frame(q, engine, index_col="TimeStamp")
         info["rows"] = len(df)
     if len(df) == 0:
         return numerics_meta

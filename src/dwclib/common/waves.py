@@ -4,7 +4,7 @@ import pandas as pd
 from pandas.api.types import is_list_like
 from sqlalchemy import join, select
 
-from dwclib.common import db
+from dwclib.common import db, fetch
 from dwclib.common.ids import squeeze_ids
 from dwclib.common.meta import waves_meta
 from dwclib.common.timing import phase
@@ -37,8 +37,8 @@ def run_waves_query(uri, dtbegin, dtend, patientid, labels):
         q = build_waves_query(engine, dtbegin, dtend, patientid, labels)
 
     with phase("waves.read_sql") as info:
-        info["driver"] = db.fetch_driver(engine)
-        df = db.read_frame(q, engine, index_col="TimeStamp")
+        info["driver"] = fetch.driver_for(engine)
+        df = fetch.read_frame(q, engine, index_col="TimeStamp")
         info["rows"] = len(df)
     if len(df) == 0:
         return waves_meta.copy()

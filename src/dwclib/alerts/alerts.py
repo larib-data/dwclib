@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import URL
 
 from dwclib import assets
-from dwclib.common import db
+from dwclib.common import db, fetch
 from dwclib.common.ids import squeeze_ids
 from dwclib.common.timing import phase
 
@@ -72,9 +72,13 @@ def run_alerts_query(
         q = build_alerts_query(engine, dtbegin, dtend, patientids)
 
     with phase("alerts.read_sql") as info:
-        info["driver"] = db.fetch_driver(engine)
-        df = db.read_frame(q, engine, index_col="begin")
+        info["driver"] = fetch.driver_for(engine)
+        df = fetch.read_frame(q, engine, index_col="begin")
         info["rows"] = len(df)
+    # pymssql gives each datetimeoffset with its own offset: a mix of offsets
+    # would stay object dtype. UTC, as the other readers and mssql-python give.
+    df.index = pd.to_datetime(df.index, utc=True)
+    df["end"] = pd.to_datetime(df["end"], utc=True)
 
     metadf = load_alerts_meta()
     metadf = metadf[["source_label", "mdc_alert", "alert_kind", "severity"]]

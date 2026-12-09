@@ -25,8 +25,9 @@ driver = auto
 odbc_options = Encrypt=yes;TrustServerCertificate=yes
 ```
 
-`dwclib.common.db.set_driver("pymssql")` overrides the config for the session
-(`set_driver(None)` goes back to it). Without internet access, download the
+`dwclib.common.fetch.set_driver("pymssql")` overrides the config for the
+session (`set_driver(None)` goes back to it), and
+`with dwclib.common.fetch.using_driver("pymssql"):` for a block. Without internet access, download the
 wheels elsewhere (`pip download mssql-python -d wheels`, for the target
 platform) and install them with
 `pip install --no-index --find-links wheels mssql-python`.
@@ -71,6 +72,13 @@ uvx pip-audit
     - Optional `fast` extra: fetch with mssql-python (Arrow) when installed
     - `dwclib-extract` / `dwclib.extract`: resumable stay-by-stay extraction to
       Parquet, in several processes
+    - New `unfold_wave_chunks`: decodes `read_wave_chunks` output (one or
+      several patients) into one row per sample
+    - `read_waves` reads a single patient and refuses a list: for several, use
+      `read_wave_chunks` then `unfold_wave_chunks`
+    - `read_patients_dwc_native` is indexed by lower case strings, no longer
+      `uuid.UUID`; its `data_begin` / `data_end`, and the `read_alerts` times,
+      are UTC datetimes whatever the offsets stored
 
 - 2026.07.11
     - Update documentation, add MCP server, update dependencies, move from poetry to uv
