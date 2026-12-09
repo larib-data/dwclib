@@ -3,10 +3,12 @@ from typing import List, Union
 
 import pandas as pd
 from pandas.api.types import is_list_like
-from sqlalchemy import MetaData, Table, create_engine, join, select
+from sqlalchemy import join, select
 from sqlalchemy.engine import URL
 
+from dwclib.common import db
 from dwclib.common.meta import numerics_meta
+from dwclib.common.timing import phase
 
 
 def run_numerics_query(
@@ -17,28 +19,31 @@ def run_numerics_query(
     labels: List[str],
     sublabels: List[str],
 ) -> pd.DataFrame:
-    engine = create_engine(uri)
-    q = build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels)
+    with phase("numerics.engine"):
+        engine = db.get_engine(uri)
+    with phase("numerics.reflect"):
+        q = build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels)
 
-    with engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="TimeStamp")
-    engine.dispose()
+    with phase("numerics.read_sql") as info:
+        with engine.connect() as conn:
+            df = pd.read_sql(q, conn, index_col="TimeStamp")
+        info["rows"] = len(df)
     if len(df) == 0:
         return numerics_meta
-    else:
+    with phase("numerics.postprocess"):
         df.index = pd.to_datetime(df.index, utc=True)
         return df.astype(numerics_meta.dtypes.to_dict())
 
 
 def build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels):
-    dbmeta = MetaData(schema="_Export")
-    nnt = Table("Numeric_", dbmeta, autoload_with=engine)
-    nvt = Table("NumericValue_", dbmeta, autoload_with=engine)
+    nnt = db.reflect_table(engine, "Numeric_", "_Export")
+    nvt = db.reflect_table(engine, "NumericValue_", "_Export")
+    begin, end = db.naive_utc(dtbegin), db.naive_utc(dtend)
 
     nn = select(nnt.c.TimeStamp, nnt.c.Id, nnt.c.Label, nnt.c.SubLabel)
     nn = nn.with_hint(nnt, "WITH (NOLOCK)")
-    nn = nn.where(nnt.c.TimeStamp >= dtbegin)
-    nn = nn.where(nnt.c.TimeStamp < dtend)
+    nn = nn.where(nnt.c.TimeStamp >= begin)
+    nn = nn.where(nnt.c.TimeStamp < end)
     if labels:
         nn = nn.where(nnt.c.Label.in_(labels))
     if sublabels:
@@ -47,8 +52,8 @@ def build_numerics_query(engine, dtbegin, dtend, patientids, labels, sublabels):
 
     nv = select(nvt.c.TimeStamp, nvt.c.NumericId, nvt.c.Value, nvt.c.PatientId)
     nv = nv.with_hint(nvt, "WITH (NOLOCK)")
-    nv = nv.where(nvt.c.TimeStamp >= dtbegin)
-    nv = nv.where(nvt.c.TimeStamp < dtend)
+    nv = nv.where(nvt.c.TimeStamp >= begin)
+    nv = nv.where(nvt.c.TimeStamp < end)
     nv = nv.where(nvt.c.Value.is_not(None))
     if patientids:
         if is_list_like(patientids):

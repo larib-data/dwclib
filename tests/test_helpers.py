@@ -69,3 +69,34 @@ def test_to_datetime():
     assert type(value) is datetime and value.tzinfo is not None
     with pytest.raises(ValueError):
         to_datetime("not a date")
+
+
+def test_timing_phase_logs_only_when_enabled(caplog):
+    import logging
+
+    from dwclib.common.timing import phase
+
+    with phase("quiet") as info:
+        info["rows"] = 1
+    assert not caplog.records
+
+    caplog.set_level(logging.DEBUG, logger="dwclib.timing")
+    with phase("loud") as info:
+        info["rows"] = 3
+    (record,) = caplog.records
+    assert record.name == "dwclib.timing"
+    assert "loud" in record.getMessage() and "rows=3" in record.getMessage()
+
+
+def test_engine_and_reflected_tables_are_shared_per_uri(tmp_path):
+    from dwclib.common import db
+
+    uri = f"sqlite:///{tmp_path / 'shared.db'}"
+    engine = db.get_engine(uri)
+    assert db.get_engine(uri) is engine
+    assert db.get_engine(f"sqlite:///{tmp_path / 'other.db'}") is not engine
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE t (a INTEGER)")
+    table = db.reflect_table(engine, "t")
+    assert db.reflect_table(engine, "t") is table
+    assert list(table.columns.keys()) == ["a"]

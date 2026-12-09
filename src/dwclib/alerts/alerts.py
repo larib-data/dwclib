@@ -6,12 +6,13 @@ from typing import List, Union
 
 import pandas as pd
 from pandas.api.types import is_list_like
-from sqlalchemy import MetaData, Table, create_engine, func, select
+from sqlalchemy import func, select
 from sqlalchemy.engine import URL
 
 from dwclib import assets
 from dwclib.common import db
 from dwclib.common.ids import squeeze_ids
+from dwclib.common.timing import phase
 
 
 def read_alerts(
@@ -65,12 +66,15 @@ def run_alerts_query(
     dtend: datetime,
     patientids: Union[None, str, List[str]],
 ) -> pd.DataFrame:
-    engine = create_engine(uri)
-    q = build_alerts_query(engine, dtbegin, dtend, patientids)
+    with phase("alerts.engine"):
+        engine = db.get_engine(uri)
+    with phase("alerts.reflect"):
+        q = build_alerts_query(engine, dtbegin, dtend, patientids)
 
-    with engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="begin")
-    engine.dispose()
+    with phase("alerts.read_sql") as info:
+        with engine.connect() as conn:
+            df = pd.read_sql(q, conn, index_col="begin")
+        info["rows"] = len(df)
 
     metadf = load_alerts_meta()
     metadf = metadf[["source_label", "mdc_alert", "alert_kind", "severity"]]
@@ -79,8 +83,7 @@ def run_alerts_query(
 
 
 def build_alerts_query(engine, dtbegin, dtend, patientids):
-    dbmeta = MetaData(schema="_Export")
-    at = Table("Alert_", dbmeta, autoload_with=engine)
+    at = db.reflect_table(engine, "Alert_", "_Export")
 
     aq = select(
         func.min(at.c.TimeStamp).label("begin"),

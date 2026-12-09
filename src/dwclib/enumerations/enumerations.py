@@ -3,12 +3,13 @@ from typing import List, Optional, Union
 
 import pandas as pd
 from pandas.api.types import is_list_like
-from sqlalchemy import MetaData, Table, create_engine, join, select
+from sqlalchemy import join, select
 from sqlalchemy.engine import URL
 
 from dwclib.common import db
 from dwclib.common.ids import squeeze_ids
 from dwclib.common.meta import enumerations_meta
+from dwclib.common.timing import phase
 
 
 def read_enumerations(
@@ -91,23 +92,25 @@ def run_enumerations_query(
     patientids: Union[None, str, List[str]],
     labels: List[str],
 ) -> pd.DataFrame:
-    engine = create_engine(uri)
-    q = build_enumerations_query(engine, dtbegin, dtend, patientids, labels)
+    with phase("enumerations.engine"):
+        engine = db.get_engine(uri)
+    with phase("enumerations.reflect"):
+        q = build_enumerations_query(engine, dtbegin, dtend, patientids, labels)
 
-    with engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="TimeStamp")
-    engine.dispose()
+    with phase("enumerations.read_sql") as info:
+        with engine.connect() as conn:
+            df = pd.read_sql(q, conn, index_col="TimeStamp")
+        info["rows"] = len(df)
     if len(df) == 0:
         return enumerations_meta
-    else:
+    with phase("enumerations.postprocess"):
         df.index = pd.to_datetime(df.index, utc=True)
         return df.astype(enumerations_meta.dtypes.to_dict())
 
 
 def build_enumerations_query(engine, dtbegin, dtend, patientids, labels):
-    dbmeta = MetaData(schema="_Export")
-    eet = Table("Enumeration_", dbmeta, autoload_with=engine)
-    evt = Table("EnumerationValue_", dbmeta, autoload_with=engine)
+    eet = db.reflect_table(engine, "Enumeration_", "_Export")
+    evt = db.reflect_table(engine, "EnumerationValue_", "_Export")
 
     ee = select(eet.c.TimeStamp, eet.c.Id, eet.c.Label)
     ee = ee.with_hint(eet, "WITH (NOLOCK)")

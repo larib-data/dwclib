@@ -9,6 +9,7 @@ from dwclib.common import db
 from dwclib.common.ids import squeeze_ids
 from dwclib.common.meta import numerics_meta
 from dwclib.common.numerics import run_numerics_query
+from dwclib.common.timing import phase
 
 
 def read_numerics(
@@ -76,15 +77,18 @@ def read_numerics(
     if sublabels is None:
         sublabels = []
     patientids = squeeze_ids(patientids)
-    df = run_numerics_query(uri, dtbegin, dtend, patientids, labels, sublabels)
-    df = df.dropna(axis=0, how="any", subset=["Value"])
-    if not len(df.index):
-        return numerics_meta
-    if pivot:
-        df = pivot_numerics(df)
-    single_patient = patientids is not None and not is_list_like(patientids)
-    if pivot and single_patient:
-        df.columns = df.columns.droplevel(0)
+    with phase("numerics.total") as info:
+        df = run_numerics_query(uri, dtbegin, dtend, patientids, labels, sublabels)
+        df = df.dropna(axis=0, how="any", subset=["Value"])
+        if not len(df.index):
+            return numerics_meta
+        if pivot:
+            with phase("numerics.pivot"):
+                df = pivot_numerics(df)
+        single_patient = patientids is not None and not is_list_like(patientids)
+        if pivot and single_patient:
+            df.columns = df.columns.droplevel(0)
+        info["shape"] = df.shape
     # Other way to check if there is a single patientid:
     # if len(df.columns.get_level_values(0).drop_duplicates()) == 1:
     return df
