@@ -6,12 +6,13 @@ from typing import List, Union
 
 import pandas as pd
 from pandas.api.types import is_list_like
-from sqlalchemy import MetaData, Table, create_engine, func, select
+from sqlalchemy import func, select
 from sqlalchemy.engine import URL
 
 from dwclib import assets
-from dwclib.common import db
+from dwclib.common import db, fetch
 from dwclib.common.ids import squeeze_ids
+from dwclib.common.timing import phase
 
 
 def read_alerts(
@@ -65,12 +66,19 @@ def run_alerts_query(
     dtend: datetime,
     patientids: Union[None, str, List[str]],
 ) -> pd.DataFrame:
-    engine = create_engine(uri)
-    q = build_alerts_query(engine, dtbegin, dtend, patientids)
+    with phase("alerts.engine"):
+        engine = db.get_engine(uri)
+    with phase("alerts.reflect"):
+        q = build_alerts_query(engine, dtbegin, dtend, patientids)
 
-    with engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="begin")
-    engine.dispose()
+    with phase("alerts.read_sql") as info:
+        info["driver"] = fetch.driver_for(engine)
+        df = fetch.read_frame(q, engine, index_col="begin")
+        info["rows"] = len(df)
+    # pymssql gives each datetimeoffset with its own offset: a mix of offsets
+    # would stay object dtype. UTC, as the other readers and mssql-python give.
+    df.index = pd.to_datetime(df.index, utc=True)
+    df["end"] = pd.to_datetime(df["end"], utc=True)
 
     metadf = load_alerts_meta()
     metadf = metadf[["source_label", "mdc_alert", "alert_kind", "severity"]]
@@ -79,8 +87,8 @@ def run_alerts_query(
 
 
 def build_alerts_query(engine, dtbegin, dtend, patientids):
-    dbmeta = MetaData(schema="_Export")
-    at = Table("Alert_", dbmeta, autoload_with=engine)
+    at = db.reflect_table(engine, "Alert_", "_Export")
+    begin, end = db.naive_utc(dtbegin), db.naive_utc(dtend)
 
     aq = select(
         func.min(at.c.TimeStamp).label("begin"),
@@ -90,8 +98,8 @@ def build_alerts_query(engine, dtbegin, dtend, patientids):
         func.max(at.c.Label).label("alert_label"),
     )
     aq = aq.with_hint(at, "WITH (NOLOCK)")
-    aq = aq.where(at.c.TimeStamp >= dtbegin)
-    aq = aq.where(at.c.TimeStamp < dtend)
+    aq = aq.where(at.c.TimeStamp >= begin)
+    aq = aq.where(at.c.TimeStamp < end)
     aq = aq.group_by(at.c.AlertId)
 
     if patientids:

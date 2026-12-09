@@ -3,10 +3,11 @@ from typing import List, Optional
 
 import pandas as pd
 import sqlalchemy.exc
-from sqlalchemy import MetaData, Table, asc, create_engine, func, or_, select
+from sqlalchemy import asc, func, or_, select
 from sqlalchemy.engine import URL
 
-from dwclib.common import db
+from dwclib.common import db, fetch
+from dwclib.common.timing import phase
 
 
 def read_patient(*args, **kwargs) -> Optional[pd.Series]:
@@ -86,29 +87,32 @@ def read_patients(
         numericlabels = []
     if numericsublabels is None:
         numericsublabels = []
-    q = build_query(
-        uri,
-        patientid,
-        name,
-        firstname,
-        ipp,
-        nda,
-        dtbegin,
-        dtend,
-        clinicalunit,
-        bedlabel,
-        wavelabels,
-        numericlabels,
-        numericsublabels,
-    )
+    with phase("patients.reflect"):
+        q = build_query(
+            uri,
+            patientid,
+            name,
+            firstname,
+            ipp,
+            nda,
+            dtbegin,
+            dtend,
+            clinicalunit,
+            bedlabel,
+            wavelabels,
+            numericlabels,
+            numericsublabels,
+        )
     if limit:
         q = q.limit(limit)
-    engine = create_engine(uri)
-    with engine.connect() as conn:
+    engine = db.get_engine(uri)
+    with phase("patients.read_sql") as info:
+        info["driver"] = fetch.driver_for(engine)
         try:
-            df = pd.read_sql(q, conn, index_col="patientid")
+            df = fetch.read_frame(q, engine, index_col="patientid")
         except sqlalchemy.exc.DataError:
             df = pd.DataFrame([])
+        info["rows"] = len(df)
     return df
 
 
@@ -156,25 +160,36 @@ def read_patients_dwc_native(
         limit: Maximum number of returned results
 
     Returns:
-        A pandas dataframe with each row corresponding to an individual patient stay, indexed by unique DWC patient identifiers.
+        A pandas dataframe with each row corresponding to an individual patient stay,
+        indexed by unique DWC patient identifiers (lower case strings), with
+        ``data_begin`` and ``data_end`` in UTC.
     """
     if not uri:
         uri = db.get_dwcuri()
 
-    q = build_query_dwc_native(
-        uri,
-        patientid,
-        dtbegin,
-        dtend,
-        clinicalunit,
-        bedlabel,
-    )
+    with phase("patients_native.reflect"):
+        q = build_query_dwc_native(
+            uri,
+            patientid,
+            dtbegin,
+            dtend,
+            clinicalunit,
+            bedlabel,
+        )
 
     if limit:
         q = q.limit(limit)
-    engine = create_engine(uri)
-    with engine.connect() as conn:
-        df = pd.read_sql(q, conn, index_col="patientid")
+    engine = db.get_engine(uri)
+    with phase("patients_native.read_sql") as info:
+        info["driver"] = fetch.driver_for(engine)
+        df = fetch.read_frame(q, engine, index_col="patientid")
+        info["rows"] = len(df)
+    # The same dtypes whatever the driver: pymssql gives the uniqueidentifier
+    # as uuid.UUID and each datetimeoffset with its own offset (object dtype
+    # if they mix), mssql-python a lower case string and UTC.
+    df.index = df.index.astype(str).str.lower()
+    for col in ("data_begin", "data_end"):
+        df[col] = pd.to_datetime(df[col], utc=True)
     return df
 
 
@@ -193,11 +208,10 @@ def build_query(
     numericlabels,
     numericsublabels,
 ):
-    pgdb = create_engine(uri)
-    pgmeta = MetaData()
-    t_patients = Table("patients", pgmeta, autoload_with=pgdb)
+    pgdb = db.get_engine(uri)
+    t_patients = db.reflect_table(pgdb, "patients")
     p = t_patients.c
-    t_patientlabels = Table("patientlabels", pgmeta, autoload_with=pgdb)
+    t_patientlabels = db.reflect_table(pgdb, "patientlabels")
     pl = t_patientlabels.c
 
     if name or firstname:
@@ -259,9 +273,8 @@ def build_query_dwc_native(
     clinicalunit,
     bedlabel,
 ):
-    dwcdb = create_engine(uri)
-    meta = MetaData(schema="_Export")
-    t_patients = Table("Patient_", meta, autoload_with=dwcdb)
+    dwcdb = db.get_engine(uri)
+    t_patients = db.reflect_table(dwcdb, "Patient_", "_Export")
     p = t_patients.c
 
     q = select(
@@ -282,7 +295,7 @@ def build_query_dwc_native(
     if clinicalunit:
         q = q.where(p.ClinicalUnit == clinicalunit)
     if dtbegin:
-        q = q.where(p.Timestamp >= dtbegin)
+        q = q.where(p.Timestamp >= db.naive_utc(dtbegin))
     if dtend:
-        q = q.where(p.Timestamp <= dtend)
+        q = q.where(p.Timestamp <= db.naive_utc(dtend))
     return q

@@ -10,6 +10,7 @@ The dwclib Project
    waves
    alerts
    enumerations
+   extract
    license
 
 
@@ -38,6 +39,17 @@ Connection URIs are read from ``larib-data/config.ini`` in the user config
 directory (``~/.config/larib-data/config.ini`` on Linux), sections ``[dwc]``
 and ``[dwcmeta]``. Leave the ``uri`` argument out to use them. The file is read
 at call time, so :func:`dwclib.common.db.update_config` takes effect at once.
+
+With the ``fast`` extra (``pip install "dwclib[fast]"``), DWC queries are
+fetched with mssql-python as Arrow columns. Optional ``[dwc]`` keys:
+``driver`` (``auto``, the default, uses mssql-python if installed; or
+``pymssql``, ``mssql-python``) and ``odbc_options`` (default
+``Encrypt=yes;TrustServerCertificate=yes``).
+:func:`~dwclib.common.fetch.set_driver` overrides ``driver`` for the session,
+:func:`~dwclib.common.fetch.using_driver` for a ``with`` block.
+
+.. autofunction:: dwclib.common.fetch.set_driver
+.. autofunction:: dwclib.common.fetch.using_driver
 
 Time windows are half-open: ``dtbegin <= TimeStamp < dtend``.
 
