@@ -6,6 +6,7 @@ so the readers' table reflection and queries run unchanged (the MSSQL
 """
 
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -233,3 +234,131 @@ def test_native_patient_query(dwc):
     assert pd.Timestamp(row["data_end"]) - pd.Timestamp(row["data_begin"]) == (
         pd.Timedelta(hours=2)
     )
+
+
+def test_read_waves_null_calibration_is_identity(dwc):
+    later = T0 + timedelta(seconds=10)
+    wave = sa.table(
+        "Wave_",
+        sa.column("Id"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("Label"),
+        sa.column("SamplePeriod"),
+        schema="_Export",
+    )
+    sample = sa.table(
+        "WaveSample_",
+        sa.column("WaveId"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("PatientId"),
+        sa.column("WaveSamples", sa.LargeBinary),
+        schema="_Export",
+    )
+    with sa.create_engine(dwc).begin() as conn:
+        conn.execute(
+            wave.insert(),
+            {"Id": 8, "TimeStamp": later, "Label": "Pleth", "SamplePeriod": 8},
+        )
+        conn.execute(
+            sample.insert(),
+            {
+                "WaveId": 8,
+                "TimeStamp": later,
+                "PatientId": PID,
+                "WaveSamples": np.array([7, -3], "<i2").tobytes(),
+            },
+        )
+    df = read_waves(PID, T0, T0 + timedelta(minutes=1), uri=dwc)
+    assert df["Pleth"].dropna().tolist() == [7.0, -3.0]
+    np.testing.assert_allclose(df["II"].dropna().to_numpy(), [-1.0, 0.0, 1.0])
+
+
+def test_wave_chunks_for_several_patients(dwc):
+    from dwclib.common.waves import run_waves_query
+
+    window = (T0, T0 + timedelta(seconds=1))
+    assert len(run_waves_query(dwc, *window, [PID, OTHER], [])) == 1
+    assert run_waves_query(dwc, *window, [OTHER], []).empty
+    assert len(run_waves_query(dwc, *window, None, [])) == 1
+
+
+def test_read_waves_refuses_several_patients(dwc):
+    window = (T0, T0 + timedelta(seconds=1))
+    with pytest.raises(ValueError, match="single patient"):
+        read_waves([PID, OTHER], *window, uri=dwc)  # ty: ignore[invalid-argument-type]
+    # A one-element list is one patient.
+    one = read_waves([PID], *window, uri=dwc)  # ty: ignore[invalid-argument-type]
+    assert list(one.columns) == ["II"]
+
+
+def test_read_waves_keeps_a_chunk_whose_wave_row_is_stamped_after_the_window(dwc):
+    # Seen on the server: the Wave_ row of the window's last chunks is stamped
+    # a little after the chunk itself, so it falls outside the window.
+    end = T0 + timedelta(minutes=1)
+    last = end - timedelta(seconds=1)
+    wave = sa.table(
+        "Wave_",
+        sa.column("Id"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("Label"),
+        sa.column("SamplePeriod"),
+        schema="_Export",
+    )
+    sample = sa.table(
+        "WaveSample_",
+        sa.column("WaveId"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("PatientId"),
+        sa.column("WaveSamples", sa.LargeBinary),
+        schema="_Export",
+    )
+    with sa.create_engine(dwc).begin() as conn:
+        conn.execute(
+            wave.insert(),
+            {
+                "Id": 9,
+                "TimeStamp": end + timedelta(seconds=5),
+                "Label": "Pleth",
+                "SamplePeriod": 8,
+            },
+        )
+        conn.execute(
+            sample.insert(),
+            {
+                "WaveId": 9,
+                "TimeStamp": last,
+                "PatientId": PID,
+                "WaveSamples": np.array([7, -3], "<i2").tobytes(),
+            },
+        )
+    df = read_waves(PID, T0, end, uri=dwc)
+    assert df["Pleth"].dropna().tolist() == [7.0, -3.0]
+    # The window itself is unchanged: samples are still filtered on their time.
+    assert "Pleth" not in read_waves(PID, T0, last, uri=dwc).columns
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [
+        datetime(2026, 1, 1, 8, 0),
+        "2026-01-01 08:00",
+        "2026-01-01T09:00:00+01:00",
+        pd.Timestamp("2026-01-01 08:00", tz="UTC"),
+        datetime(2026, 1, 1, 9, 0, tzinfo=ZoneInfo("Europe/Paris")),
+    ],
+)
+def test_query_bounds_are_naive_utc(bound):
+    from dwclib.common.db import naive_utc
+
+    assert naive_utc(bound) == datetime(2026, 1, 1, 8, 0)
+
+
+def test_read_waves_with_bounds_in_a_named_time_zone(dwc):
+    # pymssql would send these without their offset: they must reach the
+    # query as UTC, on both sides of the join.
+    paris = ZoneInfo("Europe/Paris")
+    begin = datetime(2026, 1, 1, 9, 0, tzinfo=paris)  # 08:00 UTC
+    df = read_waves(PID, begin, begin + timedelta(seconds=1), uri=dwc)
+    np.testing.assert_allclose(df["II"].to_numpy(), [-1.0, 0.0, 1.0])
+    nums = read_numerics(PID, begin, begin + timedelta(minutes=2), uri=dwc)
+    assert nums["ARTm"].tolist() == [70.0, 71.0]

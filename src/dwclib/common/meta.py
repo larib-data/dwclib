@@ -23,8 +23,9 @@ def build_waves_meta():
         "SamplePeriod": "int32",
         "CAU": "float64",
         "CAL": "float64",
-        "CSU": "int32",
-        "CSL": "int32",
+        # Nullable: a chunk may come without calibration (decoded as identity).
+        "CSU": "Int32",
+        "CSL": "Int32",
     }
     mdf = pd.DataFrame({k: [] for k in dtypes.keys()}, index=idx)
     mdf = mdf.astype(dtype=dtypes)

@@ -2,7 +2,7 @@ from datetime import timedelta
 from typing import List, Optional
 
 from dwclib.common.meta import waves_meta
-from dwclib.common.waves import run_waves_query
+from dwclib.common.waves import run_waves_query, single_patient
 from dwclib.dask.generic import read_data
 
 from .waves_convert import convert_dataframe
@@ -21,6 +21,7 @@ def read_waves(
 ):
     if labels is None:
         labels = []
+    patientid = single_patient(patientid)
     ddf = read_data(
         runner=run_waves_query,
         meta=waves_meta,
