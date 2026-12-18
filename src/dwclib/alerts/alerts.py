@@ -6,13 +6,41 @@ from typing import List, Union
 
 import pandas as pd
 from pandas.api.types import is_list_like
-from sqlalchemy import func, select
+from sqlalchemy import Integer, case, cast, func, select
 from sqlalchemy.engine import URL
 
 from dwclib import assets
 from dwclib.common import db, fetch
 from dwclib.common.ids import squeeze_ids
 from dwclib.common.timing import phase
+
+# DWC writes 0001-01-01 in OnsetTime and EndTime when the time is unknown (onset)
+# or not reached yet (an alert still active). Earlier values are no times.
+VALID_FROM = datetime(1900, 1, 1)
+TIME_COLUMNS = ["announce_time", "onset_time", "end_time"]
+CODE_COLUMNS = [
+    "physioid",
+    "alert_code",
+    "subtype_id",
+    "kind_code",
+    "severity_code",
+    "n_emissions",
+    "source_device_id",
+    "n_source_devices",
+]
+# The columns read_alerts has always returned come first.
+COLUMNS = [
+    "end",
+    "alert_label",
+    "source_label",
+    "mdc_alert",
+    "alert_kind",
+    "severity",
+    "alert_id",
+    *CODE_COLUMNS,
+    *TIME_COLUMNS,
+    "silenced",
+]
 
 
 def read_alerts(
@@ -36,10 +64,30 @@ def read_alerts(
         uri: Optional sqlalchemy URI for the database if not provided in the config file.
 
     Returns:
-        A pandas dataframe indexed by the alert begin timestamp, with columns for the
-        alert ``end``, ``alert_label``, and the reference-derived ``source_label``,
-        ``mdc_alert``, ``alert_kind`` and ``severity``. Only alerts with
-        ``dtbegin <= TimeStamp < dtend`` are returned.
+        A pandas dataframe indexed by ``begin``, the first emission of the alert in
+        the window, with one row per alert and columns:
+
+        - ``end``: its last emission in the window. Most alerts are emitted once:
+          use ``end_time`` for their duration.
+        - ``alert_label``, and from the bundled reference ``source_label``,
+          ``mdc_alert``, ``alert_kind`` and ``severity`` (empty for alerts the
+          reference does not list).
+        - ``alert_id``: the DWC alert id, lower case.
+        - ``physioid``, ``alert_code``, ``subtype_id``: the ``Source``, ``Code``
+          and ``SubtypeId`` of the alert, as stored.
+        - ``kind_code``, ``severity_code``: ``Kind`` and ``Severity`` as the device
+          sent them, for every alert, listed in the reference or not.
+        - ``announce_time``: when the monitor announced the alert.
+        - ``onset_time``: when its condition began, if the device knew it.
+        - ``end_time``: when the alert ended, empty while it is still active at
+          its last emission in the window.
+        - ``silenced``: whether it was silenced at any emission.
+        - ``n_emissions``: its rows in the window.
+        - ``source_device_id``, ``n_source_devices``: the device that sent it
+          (the highest id if several) and how many did.
+
+        Only alerts with ``dtbegin <= TimeStamp < dtend`` are returned. Times are
+        UTC; DWC's 0001-01-01 placeholders become NaT.
 
     Examples:
         Fetch all alerts for a patient over one hour::
@@ -75,27 +123,53 @@ def run_alerts_query(
         info["driver"] = fetch.driver_for(engine)
         df = fetch.read_frame(q, engine, index_col="begin")
         info["rows"] = len(df)
+    return to_alert_frame(df)
+
+
+def to_alert_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """The query result with the same dtypes whatever the driver, and the reference."""
     # pymssql gives each datetimeoffset with its own offset: a mix of offsets
     # would stay object dtype. UTC, as the other readers and mssql-python give.
     df.index = pd.to_datetime(df.index, utc=True)
     df["end"] = pd.to_datetime(df["end"], utc=True)
+    for col in TIME_COLUMNS:
+        df[col] = pd.to_datetime(df[col], utc=True).dt.as_unit("us")
+    # Nullable integers: read_sql makes floats of integer columns with NULLs.
+    df[CODE_COLUMNS] = df[CODE_COLUMNS].astype("Int64")
+    df["silenced"] = df["silenced"].astype("Int64").astype("boolean")
+    # pymssql gives uuid.UUID, mssql-python lower case strings.
+    df["alert_id"] = df["alert_id"].astype("string").str.lower()
 
     metadf = load_alerts_meta()
     metadf = metadf[["source_label", "mdc_alert", "alert_kind", "severity"]]
-    dfr = df.join(metadf, on=["Source", "Code"])
-    return dfr.drop(columns=["Source", "Code"])
+    return df.join(metadf, on=["physioid", "alert_code"])[COLUMNS]
 
 
 def build_alerts_query(engine, dtbegin, dtend, patientids):
     at = db.reflect_table(engine, "Alert_", "_Export")
     begin, end = db.naive_utc(dtbegin), db.naive_utc(dtend)
 
+    def valid(col):
+        return case((col >= VALID_FROM, col))
+
     aq = select(
         func.min(at.c.TimeStamp).label("begin"),
         func.max(at.c.TimeStamp).label("end"),
-        func.max(at.c.Source).label("Source"),
-        func.max(at.c.Code).label("Code"),
+        func.max(at.c.Source).label("physioid"),
+        func.max(at.c.Code).label("alert_code"),
         func.max(at.c.Label).label("alert_label"),
+        # Grouped by AlertId: SQL Server has no MAX of a uniqueidentifier.
+        at.c.AlertId.label("alert_id"),
+        func.max(at.c.SubtypeId).label("subtype_id"),
+        func.max(at.c.Kind).label("kind_code"),
+        func.max(at.c.Severity).label("severity_code"),
+        func.min(valid(at.c.AnnounceTime)).label("announce_time"),
+        func.min(valid(at.c.OnsetTime)).label("onset_time"),
+        func.max(valid(at.c.EndTime)).label("end_time"),
+        func.max(cast(at.c.IsSilenced, Integer)).label("silenced"),
+        func.count().label("n_emissions"),
+        func.max(at.c.SourceDeviceId).label("source_device_id"),
+        func.count(at.c.SourceDeviceId.distinct()).label("n_source_devices"),
     )
     aq = aq.with_hint(at, "WITH (NOLOCK)")
     aq = aq.where(at.c.TimeStamp >= begin)

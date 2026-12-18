@@ -92,6 +92,14 @@ def dwc(tmp_path):
             sa.Column("Source", sa.Integer),
             sa.Column("Code", sa.Integer),
             sa.Column("Label", sa.String),
+            sa.Column("Severity", sa.Integer),
+            sa.Column("Kind", sa.Integer),
+            sa.Column("IsSilenced", sa.Boolean),
+            sa.Column("SubtypeId", sa.BigInteger),
+            sa.Column("AnnounceTime", sa.DateTime),
+            sa.Column("OnsetTime", sa.DateTime),
+            sa.Column("EndTime", sa.DateTime),
+            sa.Column("SourceDeviceId", sa.BigInteger),
         )
         sa.Table(
             "Patient_",
@@ -177,20 +185,40 @@ def dwc(tmp_path):
                 ],
             )
             # Two alerts, each seen at two times (one row per alert once read).
+            # As in DWC, 0001-01-01 stands for an unknown onset and for the end
+            # of an alert still active.
+            unknown = datetime(1, 1, 1)
+            alert = {
+                "PatientId": PID,
+                "Source": 1,
+                "Code": 2,
+                "Label": "ART haute",
+                "Severity": 1,
+                "Kind": 0,
+                "SubtypeId": 196648,
+                "SourceDeviceId": 77,
+            }
             conn.execute(
                 t["_Export.Alert_"].insert(),
                 [
-                    {
-                        "AlertId": f"alert-{m // 2}",
-                        "TimeStamp": T0 + timedelta(seconds=20 * m),
-                        "PatientId": PID,
-                        "Source": 1,
-                        "Code": 2,
-                        "Label": "ART haute",
-                    }
-                    for m in range(4)
+                    # Onset unknown; ended at T0 + 30 s; silenced at its 2nd row.
+                    {**alert, "AlertId": "alert-0", "TimeStamp": T0,
+                     "AnnounceTime": T0, "OnsetTime": unknown, "EndTime": unknown,
+                     "IsSilenced": False},
+                    {**alert, "AlertId": "alert-0", "TimeStamp": T0 + timedelta(seconds=20),
+                     "AnnounceTime": T0, "OnsetTime": unknown,
+                     "EndTime": T0 + timedelta(seconds=30), "IsSilenced": True},
+                    # Began 5 s before its announce; still active.
+                    *(
+                        {**alert, "AlertId": "alert-1",
+                         "TimeStamp": T0 + timedelta(seconds=s),
+                         "AnnounceTime": T0 + timedelta(seconds=40),
+                         "OnsetTime": T0 + timedelta(seconds=35),
+                         "EndTime": unknown, "IsSilenced": False}
+                        for s in (40, 60)
+                    ),
                 ],
-            )
+            )  # fmt: skip
             conn.execute(
                 t["_Export.Wave_"].insert(),
                 [

@@ -94,9 +94,17 @@ def export_tables() -> sa.MetaData:
         sa.Column("AlertId", mssql.UNIQUEIDENTIFIER(as_uuid=False)),
         ts(),
         pid(),
-        sa.Column("Source", sa.Integer),
+        sa.Column("Source", sa.BigInteger),
         sa.Column("Code", sa.Integer),
         text("Label"),
+        sa.Column("Severity", sa.Integer),
+        sa.Column("Kind", sa.Integer),
+        sa.Column("IsSilenced", mssql.BIT),
+        sa.Column("SubtypeId", sa.BigInteger),
+        sa.Column("AnnounceTime", mssql.DATETIMEOFFSET),
+        sa.Column("OnsetTime", mssql.DATETIMEOFFSET),
+        sa.Column("EndTime", mssql.DATETIMEOFFSET),
+        sa.Column("SourceDeviceId", sa.BigInteger),
     )
     sa.Table(
         "Patient_",
@@ -270,7 +278,23 @@ MIXED = [T0, (T0 + timedelta(minutes=1)).astimezone(timezone(timedelta(hours=2))
 
 def test_alert_times_are_utc_whatever_the_offsets(dwc, monkeypatch):
     frame = pymssql_frame(
-        "begin", MIXED, end=MIXED[::-1], Source=[1, 1], Code=[2, 2], alert_label="a"
+        "begin",
+        MIXED,
+        end=MIXED[::-1],
+        physioid=[1, 1],
+        alert_code=[2, 2],
+        alert_label="a",
+        alert_id=[uuid.UUID(PID), uuid.UUID(OTHER.upper())],
+        subtype_id=[196648, None],
+        kind_code=[0, 1],
+        severity_code=[1, 4],
+        announce_time=MIXED,
+        onset_time=[None, MIXED[0]],
+        end_time=[MIXED[1], None],
+        silenced=[0, 1],
+        n_emissions=[1, 2],
+        source_device_id=[77, 77],
+        n_source_devices=[1, 1],
     )
     assert frame.index.dtype == object
     monkeypatch.setattr(fetch, "read_frame", lambda *args, **kwargs: frame.copy())
@@ -279,6 +303,14 @@ def test_alert_times_are_utc_whatever_the_offsets(dwc, monkeypatch):
     pd.testing.assert_index_equal(df.index, utc, check_names=False)
     expected_end = pd.Series(utc[::-1], index=df.index, name="end")
     pd.testing.assert_series_equal(df["end"], expected_end)
+    assert df["announce_time"].tolist() == utc.tolist()
+    assert pd.isna(df["onset_time"].iloc[0]) and df["onset_time"].iloc[1] == utc[0]
+    assert df["end_time"].iloc[0] == utc[1] and pd.isna(df["end_time"].iloc[1])
+    # As mssql-python gives them: lower case GUIDs, nullable integers.
+    assert df["alert_id"].tolist() == [PID, OTHER]
+    assert df["subtype_id"].iloc[0] == 196648 and pd.isna(df["subtype_id"].iloc[1])
+    assert str(df["subtype_id"].dtype) == "Int64"
+    assert df["silenced"].tolist() == [False, True]
 
 
 def test_native_patients_are_the_same_dtypes_whatever_the_driver(dwc, monkeypatch):
@@ -527,9 +559,18 @@ def mssql_uri():
         conn.execute(
             t["_Export.Alert_"].insert(),
             [
+                # 0001-01-01: onset unknown (alert 1), end not reached (row 0
+                # of alert 1, both rows of alert 2).
                 {"AlertId": str(uuid.UUID(int=k // 2 + 1)), "PatientId": PID,
                  "TimeStamp": T0 + timedelta(seconds=20 * k),
-                 "Source": 1, "Code": 2 + k // 2, "Label": f"Alarme {k // 2}"}
+                 "Source": 1, "Code": 2 + k // 2, "Label": f"Alarme {k // 2}",
+                 "Severity": k // 2, "Kind": 0, "IsSilenced": k == 1,
+                 "SubtypeId": 196648, "SourceDeviceId": 77,
+                 "AnnounceTime": T0 + timedelta(seconds=40 * (k // 2)),
+                 "OnsetTime": datetime(1, 1, 1, tzinfo=timezone.utc) if k < 2
+                 else T0 + timedelta(seconds=35),
+                 "EndTime": T0 + timedelta(seconds=30) if k == 1
+                 else datetime(1, 1, 1, tzinfo=timezone.utc)}
                 for k in range(4)
             ],
         )  # fmt: skip

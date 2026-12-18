@@ -226,3 +226,39 @@ def test_other_readers_with_bounds_in_a_named_time_zone(dwc, read, length):
     utc = read(dwc, T0, T0 + length)
     assert len(utc)
     pd.testing.assert_frame_equal(read(dwc, begin, begin + length), utc)
+
+
+def test_read_alerts_one_row_per_alert_with_device_fields(dwc):
+    df = read_alerts(PID, T0, T0 + timedelta(hours=1), uri=dwc)
+    utc = pd.to_datetime([T0, T0 + timedelta(seconds=40)], utc=True)
+    pd.testing.assert_index_equal(df.index, utc, check_names=False)
+    assert df["alert_id"].tolist() == ["alert-0", "alert-1"]
+    # Not in the bundled reference, but the device says what it is.
+    assert df["alert_kind"].isna().all()
+    assert df["kind_code"].tolist() == [0, 0]
+    assert df["severity_code"].tolist() == [1, 1]
+    assert df[["physioid", "alert_code", "subtype_id"]].iloc[0].tolist() == [
+        1,
+        2,
+        196648,
+    ]
+    assert df["n_emissions"].tolist() == [2, 2]
+    assert df["source_device_id"].tolist() == [77, 77]
+    assert df["n_source_devices"].tolist() == [1, 1]
+    # Silenced at one of its rows only.
+    assert df["silenced"].tolist() == [True, False]
+
+    def at(seconds):
+        return pd.Timestamp(T0 + timedelta(seconds=seconds), tz="UTC")
+
+    assert df["announce_time"].tolist() == [at(0), at(40)]
+    # 0001-01-01 placeholders: onset unknown, alert still active.
+    assert pd.isna(df["onset_time"].iloc[0]) and df["onset_time"].iloc[1] == at(35)
+    assert df["end_time"].iloc[0] == at(30) and pd.isna(df["end_time"].iloc[1])
+    # The emissions alone say nothing of the real duration.
+    assert (df["end"] - df.index).tolist() == [timedelta(seconds=20)] * 2
+    for col in ("announce_time", "onset_time", "end_time"):
+        assert str(df[col].dtype) == "datetime64[us, UTC]"
+    for col in ("kind_code", "severity_code", "n_emissions", "source_device_id"):
+        assert str(df[col].dtype) == "Int64"
+    assert str(df["silenced"].dtype) == "boolean"
