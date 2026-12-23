@@ -179,6 +179,62 @@ def test_read_waves_keeps_a_chunk_whose_wave_row_is_stamped_after_the_window(dwc
 
 
 @pytest.mark.parametrize(
+    ("chunk_time", "wave_time"),
+    [
+        pytest.param(
+            T0 + timedelta(seconds=1),
+            T0 - timedelta(minutes=6),
+            id="wave-row-6-min-before-the-window",
+        ),
+        pytest.param(
+            T0 + timedelta(seconds=59),
+            T0 + timedelta(minutes=7),  # The window ends at T0 + 1 min.
+            id="wave-row-6-min-after-the-window",
+        ),
+    ],
+)
+def test_read_waves_keeps_a_chunk_whose_wave_row_is_minutes_away(
+    dwc, chunk_time, wave_time
+):
+    # Measured on the server in December 2026: a chunk's Wave_ row can be
+    # stamped up to about 6 min from the chunk, most often before it. Chunks
+    # at the window's edges must still find their Wave_ row.
+    end = T0 + timedelta(minutes=1)
+    wave = sa.table(
+        "Wave_",
+        sa.column("Id"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("Label"),
+        sa.column("SamplePeriod"),
+        schema="_Export",
+    )
+    sample = sa.table(
+        "WaveSample_",
+        sa.column("WaveId"),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("PatientId"),
+        sa.column("WaveSamples", sa.LargeBinary),
+        schema="_Export",
+    )
+    with sa.create_engine(dwc).begin() as conn:
+        conn.execute(
+            wave.insert(),
+            {"Id": 11, "TimeStamp": wave_time, "Label": "Resp", "SamplePeriod": 16},
+        )
+        conn.execute(
+            sample.insert(),
+            {
+                "WaveId": 11,
+                "TimeStamp": chunk_time,
+                "PatientId": PID,
+                "WaveSamples": np.array([4, -2], "<i2").tobytes(),
+            },
+        )
+    df = read_waves(PID, T0, end, uri=dwc)
+    assert df["Resp"].dropna().tolist() == [4.0, -2.0]
+
+
+@pytest.mark.parametrize(
     "bound",
     [
         datetime(2026, 1, 1, 8, 0),

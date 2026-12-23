@@ -9,10 +9,14 @@ from dwclib.common.ids import squeeze_ids
 from dwclib.common.meta import waves_meta
 from dwclib.common.timing import phase
 
-# Each chunk has its own Wave_ row, stamped close to (not exactly at) the
-# chunk's own time: at the window's edges, a chunk's Wave_ row can fall just
-# outside it. Wave_.Id is unique, so looking a little wider adds no rows.
-WAVE_MARGIN = timedelta(minutes=1)
+# Each chunk has its own Wave_ row, stamped near (not at) the chunk's own time:
+# at the window's edges, a chunk's Wave_ row can fall outside it, and the chunk
+# would be dropped without notice. Measured on the server in December 2026, the
+# gap grows over the years: under 30 s in 2023, up to about 6 min in 2026, most
+# often with the Wave_ row before the chunk. A 1 min margin lost chunks at the
+# edges of 18 of 104 stays; 10 min lost none, and was as fast, since Wave_ is
+# clustered on TimeStamp. Wave_.Id is unique, so looking wider adds no rows.
+WAVE_MARGIN = timedelta(minutes=10)
 
 
 def single_patient(patientid):
