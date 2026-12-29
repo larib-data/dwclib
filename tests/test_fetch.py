@@ -27,7 +27,7 @@ from dwclib import (
     read_waves,
 )
 from dwclib.common import db, fetch
-from dwclib.common.numerics import build_numerics_query
+from dwclib.common.numerics import NUMERIC_MARGIN, build_numerics_query
 
 T0 = datetime(2026, 1, 1, 8, 0, tzinfo=timezone.utc)
 PID = "8c7e5a0e-3b1a-4f0e-9d2b-0a1b2c3d4e5f"
@@ -226,7 +226,11 @@ def test_reader_query_compiles_to_qmark_sql(monkeypatch):
     assert f"[NumericValue_].[TimeStamp] >= {t0}" in text
     assert f"[NumericValue_].[TimeStamp] < {t1}" in text
     assert f"[PatientId] IN ({PID!r}, {OTHER!r})" in text
-    assert f"[Numeric_].[TimeStamp] >= {t0}" in text
+    # Definitions are looked up a margin wider than the window (NUMERIC_MARGIN).
+    m0 = repr(datetime(2026, 1, 1, 8) - NUMERIC_MARGIN)
+    m1 = repr(datetime(2026, 1, 1, 9) + NUMERIC_MARGIN)
+    assert f"[Numeric_].[TimeStamp] >= {m0}" in text
+    assert f"[Numeric_].[TimeStamp] < {m1}" in text
     assert "[Label] IN ('ART')" in text and "[SubLabel] IN ('ARTm')" in text
 
 

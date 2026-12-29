@@ -235,6 +235,75 @@ def test_read_waves_keeps_a_chunk_whose_wave_row_is_minutes_away(
 
 
 @pytest.mark.parametrize(
+    ("value_time", "definition_time"),
+    [
+        pytest.param(
+            T0 + timedelta(seconds=1),
+            T0 - timedelta(minutes=5),
+            id="definition-5-min-before-the-window",
+        ),
+        pytest.param(
+            T0 + timedelta(seconds=59),
+            T0 + timedelta(minutes=2, seconds=30),  # The window ends at T0 + 1 min.
+            id="definition-1.5-min-after-the-window",
+        ),
+    ],
+)
+@pytest.mark.parametrize("kind", ["numerics", "enumerations"])
+def test_values_keep_a_definition_stamped_minutes_away(
+    dwc, kind, value_time, definition_time
+):
+    # Measured on the server in December 2026: a Numeric_ or Enumeration_ row
+    # can be stamped up to 5 min before the values that use it, and about
+    # 1.5 min after. Values at the window's edges must still find it.
+    end = T0 + timedelta(minutes=1)
+    if kind == "numerics":
+        definition = sa.table(
+            "Numeric_",
+            sa.column("Id"),
+            sa.column("TimeStamp", sa.DateTime),
+            sa.column("Label"),
+            sa.column("SubLabel"),
+            schema="_Export",
+        )
+        row = {"Label": "SpO2", "SubLabel": "SpO2"}
+        values, id_column, value = "NumericValue_", "NumericId", 97.0
+    else:
+        definition = sa.table(
+            "Enumeration_",
+            sa.column("Id"),
+            sa.column("TimeStamp", sa.DateTime),
+            sa.column("Label"),
+            schema="_Export",
+        )
+        row = {"Label": "rModeV"}
+        values, id_column, value = "EnumerationValue_", "EnumerationId", "VAC"
+    value_table = sa.table(
+        values,
+        sa.column(id_column),
+        sa.column("TimeStamp", sa.DateTime),
+        sa.column("PatientId"),
+        sa.column("Value"),
+        schema="_Export",
+    )
+    with sa.create_engine(dwc).begin() as conn:
+        conn.execute(
+            definition.insert(), {"Id": 500, "TimeStamp": definition_time, **row}
+        )
+        conn.execute(
+            value_table.insert(),
+            {id_column: 500, "TimeStamp": value_time, "PatientId": PID, "Value": value},
+        )
+    read = read_numerics if kind == "numerics" else read_enumerations
+    df = read(PID, T0, end, pivot=False, uri=dwc)
+    kept = df.loc[df["Label"].eq(row["Label"]), "Value"].tolist()
+    assert kept == [value]
+    # The window itself is unchanged: values are still filtered on their time.
+    later = read(PID, end, end + timedelta(minutes=1), pivot=False, uri=dwc)
+    assert not later["Label"].eq(row["Label"]).any()
+
+
+@pytest.mark.parametrize(
     "bound",
     [
         datetime(2026, 1, 1, 8, 0),

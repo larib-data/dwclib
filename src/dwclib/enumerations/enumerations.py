@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional, Union
 
 import pandas as pd
@@ -10,6 +10,14 @@ from dwclib.common import db, fetch
 from dwclib.common.ids import squeeze_ids
 from dwclib.common.meta import enumerations_meta
 from dwclib.common.timing import phase
+
+# Each enumeration value points to a Enumeration_ row, the definition that gives its label.
+# Measured on the server in December 2026 (17 pilot stays, 2023 to 2026), the
+# definition can be stamped up to 5 min before the values that use it, and up
+# to about 1.5 min after: with no margin, the values at the window's edges were
+# dropped without notice (0.12 % of values). 10 min lost none, as for
+# WAVE_MARGIN. Values themselves are still filtered on the window.
+ENUMERATION_MARGIN = timedelta(minutes=10)
 
 
 def read_enumerations(
@@ -115,8 +123,8 @@ def build_enumerations_query(engine, dtbegin, dtend, patientids, labels):
 
     ee = select(eet.c.TimeStamp, eet.c.Id, eet.c.Label)
     ee = ee.with_hint(eet, "WITH (NOLOCK)")
-    ee = ee.where(eet.c.TimeStamp >= begin)
-    ee = ee.where(eet.c.TimeStamp < end)
+    ee = ee.where(eet.c.TimeStamp >= begin - ENUMERATION_MARGIN)
+    ee = ee.where(eet.c.TimeStamp < end + ENUMERATION_MARGIN)
     if labels:
         ee = ee.where(eet.c.Label.in_(labels))
     ee = ee.cte("Enumeration")
